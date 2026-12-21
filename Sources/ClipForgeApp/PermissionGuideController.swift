@@ -10,7 +10,6 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
     private var status = ScreenRecordingPermissionStatus.unchecked
     private var statusMessageOverride: String?
     private var didOpenSettings = false
-    private var didRequestPermission = false
     private var activeNotification: NSObjectProtocol?
 
     private let statusLabel = NSTextField(labelWithString: "")
@@ -47,16 +46,6 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
 
     @objc private func openSettings() {
         statusMessageOverride = nil
-        if !didRequestPermission {
-            didRequestPermission = true
-            _ = CGRequestScreenCaptureAccess()
-        }
-
-        if CGPreflightScreenCaptureAccess() {
-            refreshPermissionState()
-            return
-        }
-
         didOpenSettings = true
         guard openSystemSettings() else {
             status = .checkFailed
@@ -64,7 +53,8 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
             updateView()
             return
         }
-        refreshPermissionState()
+        status = .needsRestart
+        updateView()
     }
 
     @objc private func recheckPermission() {
@@ -79,7 +69,7 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
     private func refreshPermissionState() {
         if CGPreflightScreenCaptureAccess() {
             status = .authorized
-        } else if didOpenSettings || didRequestPermission {
+        } else if didOpenSettings {
             status = .needsRestart
         } else {
             status = .denied

@@ -2,7 +2,7 @@ import AppKit
 import ClipForgeCore
 
 @MainActor
-final class SelectionOverlayController {
+final class SelectionOverlayController: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
     private var continuation: CheckedContinuation<CGRect, Error>?
 
@@ -17,7 +17,7 @@ final class SelectionOverlayController {
 
             let panel = NSPanel(
                 contentRect: screenFrame,
-                styleMask: [.borderless, .nonactivatingPanel],
+                styleMask: [.borderless],
                 backing: .buffered,
                 defer: false
             )
@@ -28,6 +28,7 @@ final class SelectionOverlayController {
             panel.ignoresMouseEvents = false
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             panel.isReleasedWhenClosed = false
+            panel.delegate = self
 
             let view = SelectionOverlayView(frame: CGRect(origin: .zero, size: screenFrame.size))
             view.onComplete = { [weak self] rect in
@@ -47,8 +48,7 @@ final class SelectionOverlayController {
     private func finish(with rect: CGRect) {
         guard let continuation else { return }
         self.continuation = nil
-        panel?.orderOut(nil)
-        panel = nil
+        hidePanel()
 
         guard rect.width >= 2, rect.height >= 2 else {
             continuation.resume(throwing: CaptureError.cancelled)
@@ -60,9 +60,19 @@ final class SelectionOverlayController {
     private func finish(with error: Error) {
         guard let continuation else { return }
         self.continuation = nil
-        panel?.orderOut(nil)
-        panel = nil
+        hidePanel()
         continuation.resume(throwing: error)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        finish(with: CaptureError.cancelled)
+    }
+
+    private func hidePanel() {
+        let panel = self.panel
+        self.panel = nil
+        panel?.delegate = nil
+        panel?.orderOut(nil)
     }
 }
 
@@ -122,7 +132,10 @@ private final class SelectionOverlayView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard selection.width >= 2, selection.height >= 2 else { return }
+        guard selection.width >= 2, selection.height >= 2 else {
+            onCancel?()
+            return
+        }
         onComplete?(selection)
     }
 
