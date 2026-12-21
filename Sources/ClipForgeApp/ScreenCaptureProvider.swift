@@ -13,7 +13,7 @@ struct ScreenCaptureProvider: CaptureProvider {
     }
 
     func capture(mode: CaptureMode) async throws -> CaptureAsset {
-        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+        guard CGPreflightScreenCaptureAccess() else {
             throw CaptureError.permissionDenied
         }
 

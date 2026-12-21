@@ -9,6 +9,10 @@ public final class CaptureCoordinator {
     public private(set) var state: CaptureSessionState = .idle
     public private(set) var lastError: CaptureError?
 
+    public var requiresPermissionGuide: Bool {
+        lastError == .permissionDenied
+    }
+
     public var latestAsset: CaptureAsset? {
         guard case let .ready(asset) = state else { return nil }
         return asset

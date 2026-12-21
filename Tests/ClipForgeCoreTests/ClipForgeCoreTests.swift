@@ -6,6 +6,7 @@ private actor SequenceProvider: CaptureProvider {
     enum Outcome: Sendable {
         case success(CaptureAsset)
         case failure(String)
+        case permissionDenied
         case cancelled
     }
 
@@ -29,6 +30,8 @@ private actor SequenceProvider: CaptureProvider {
             return asset
         case let .failure(message):
             throw CaptureError.unavailable(message)
+        case .permissionDenied:
+            throw CaptureError.permissionDenied
         case .cancelled:
             throw CancellationError()
         }
@@ -150,6 +153,20 @@ func coordinatorHandlesCancellation() async throws {
     #expect(coordinator.lastError == .cancelled)
 }
 
+@Test("CaptureCoordinator exposes the permission guide path after denial")
+@MainActor
+func coordinatorRequiresPermissionGuideAfterDenial() async throws {
+    let store = AssetStore(rootURL: FileManager.default.temporaryDirectory.appendingPathComponent("ClipForgeTests-\(UUID().uuidString)"))
+    let coordinator = CaptureCoordinator(
+        provider: SequenceProvider(outcomes: [.permissionDenied]),
+        assetStore: store
+    )
+
+    await coordinator.start(.region)
+    #expect(coordinator.requiresPermissionGuide)
+    #expect(coordinator.lastError == .permissionDenied)
+}
+
 @Test("CaptureCoordinator keeps the active state when a second start is busy")
 @MainActor
 func coordinatorReportsBusyWithoutOverwritingActiveCapture() async throws {
@@ -188,4 +205,13 @@ func longCaptureFrameGateHandlesFailure() {
     gate.finishCapture(succeeded: false)
     #expect(gate.frameCount == 1)
     #expect(gate.canCapture)
+}
+
+@Test("Screen recording permission status provides clear user-facing copy")
+func screenRecordingPermissionStatusCopy() {
+    #expect(ScreenRecordingPermissionStatus.unchecked.title == "尚未检查")
+    #expect(ScreenRecordingPermissionStatus.denied.message.contains("屏幕录制权限"))
+    #expect(ScreenRecordingPermissionStatus.authorized.isAuthorized)
+    #expect(ScreenRecordingPermissionStatus.needsRestart.message.contains("重新启动"))
+    #expect(ScreenRecordingPermissionStatus.checkFailed.isAuthorized == false)
 }

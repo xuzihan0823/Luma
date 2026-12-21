@@ -10,6 +10,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate {
     private let pinWindowManager = PinWindowManager()
     private let resultActions = ResultActions()
     private let hotKeyManager = GlobalHotKeyManager()
+    private let permissionGuide = PermissionGuideController()
     private lazy var hotKeySettings = HotKeySettingsController(manager: hotKeyManager)
     private lazy var resultToolbar = CaptureResultToolbarController(
         pinWindowManager: pinWindowManager,
@@ -43,11 +44,9 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.title = "⌘"
         statusItem.menu = makeMenu()
 
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500))
-            if !CGPreflightScreenCaptureAccess() {
-                _ = CGRequestScreenCaptureAccess()
-            }
+        if !CGPreflightScreenCaptureAccess(),
+           !UserDefaults.standard.bool(forKey: PermissionGuideController.didShowUserDefaultsKey) {
+            permissionGuide.show()
         }
     }
 
@@ -65,6 +64,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem(title: "复制最近截图", action: #selector(copyLatest), keyEquivalent: "c"))
         menu.addItem(NSMenuItem(title: "保存最近截图", action: #selector(saveLatest), keyEquivalent: "s"))
         menu.addItem(NSMenuItem(title: "提取最近截图文字", action: #selector(ocrLatest), keyEquivalent: "o"))
+        menu.addItem(NSMenuItem(title: "屏幕录制权限设置…", action: #selector(showPermissionGuide), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "设置快捷键…", action: #selector(showHotKeySettings), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "退出 ClipForge", action: #selector(terminate), keyEquivalent: "q"))
@@ -96,6 +96,10 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate {
 
     private func performCapture(_ command: CaptureCommand) async {
         await coordinator.start(command)
+        if coordinator.requiresPermissionGuide {
+            permissionGuide.show()
+            return
+        }
         if let asset = coordinator.latestAsset {
             resultToolbar.show(asset: asset)
         }
@@ -123,6 +127,10 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showHotKeySettings() {
         hotKeySettings.show()
+    }
+
+    @objc private func showPermissionGuide() {
+        permissionGuide.show()
     }
 
     @objc private func terminate() {
