@@ -5,6 +5,13 @@ import ClipForgeCore
 @main
 @MainActor
 final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate {
+    static func main() {
+        let application = NSApplication.shared
+        let delegate = ClipForgeAppDelegate()
+        application.delegate = delegate
+        application.run()
+    }
+
     private var statusItem: NSStatusItem!
     private var coordinator: CaptureCoordinator!
     private let pinWindowManager = PinWindowManager()
