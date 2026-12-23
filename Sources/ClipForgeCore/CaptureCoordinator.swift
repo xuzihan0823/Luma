@@ -13,10 +13,7 @@ public final class CaptureCoordinator {
         lastError == .permissionDenied
     }
 
-    public var latestAsset: CaptureAsset? {
-        guard case let .ready(asset) = state else { return nil }
-        return asset
-    }
+    public private(set) var latestAsset: CaptureAsset?
 
     private let provider: any CaptureProvider
     private let assetStore: AssetStore
@@ -27,10 +24,11 @@ public final class CaptureCoordinator {
         self.assetStore = assetStore
     }
 
-    public func start(_ command: CaptureCommand) async {
+    @discardableResult
+    public func start(_ command: CaptureCommand) async -> CaptureAsset? {
         guard !isRunning else {
             lastError = .busy
-            return
+            return nil
         }
 
         isRunning = true
@@ -44,8 +42,11 @@ public final class CaptureCoordinator {
         do {
             let asset = try await provider.capture(mode: mode)
             state = .processing(mode)
-            let registered = try await assetStore.register(asset)
+            let registered = try await assetStore.registerCapture(asset)
+            latestAsset = registered
+            lastError = nil
             state = .ready(registered)
+            return registered
         } catch is CancellationError {
             lastError = .cancelled
             state = .failed(CaptureError.cancelled.localizedDescription)
@@ -53,11 +54,39 @@ public final class CaptureCoordinator {
             lastError = (error as? CaptureError) ?? .unavailable(error.localizedDescription)
             state = .failed(error.localizedDescription)
         }
+        return nil
     }
 
     public func reset() {
         lastError = nil
+        latestAsset = nil
         state = .idle
+    }
+
+    public func restoreLatest(removing ids: Set<UUID> = []) async {
+        if let latestAsset, ids.contains(latestAsset.id) {
+            self.latestAsset = nil
+            if case .ready = state { state = .idle }
+        }
+        guard latestAsset == nil else { return }
+        let recent = await assetStore.recentAssets(limit: 1).first
+        if latestAsset == nil { latestAsset = recent }
+    }
+
+    public func useRegisteredAsset(_ asset: CaptureAsset) {
+        latestAsset = asset
+        if !isRunning {
+            state = .ready(asset)
+            lastError = nil
+        }
+    }
+
+    /// Registers a rendered derivative and makes it the current result while retaining the original asset in the store.
+    @discardableResult
+    public func replaceLatestAsset(_ asset: CaptureAsset) async throws -> CaptureAsset {
+        let registered = try await assetStore.register(asset)
+        useRegisteredAsset(registered)
+        return registered
     }
 }
 

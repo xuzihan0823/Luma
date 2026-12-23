@@ -1,78 +1,77 @@
 import AppKit
-import CoreGraphics
 import ClipForgeCore
+import CoreGraphics
+import SwiftUI
+
+enum LongCaptureCompletionAction: Sendable, Equatable {
+    case preview
+    case copy
+    case save
+    case pin
+    case ocr
+}
+
+struct LongCaptureOutcome {
+    let image: CGImage
+    let scale: Double
+    let action: LongCaptureCompletionAction
+}
 
 @MainActor
 final class ManualLongCaptureController: NSObject, NSWindowDelegate {
-    private let maxFrames = 30
-    private let maxOutputHeight = 200_000
-    private var panel: NSPanel?
-    private var frames: [CGImage] = []
-    private var captureNext: (@MainActor () async throws -> (image: CGImage, scale: Double))?
-    private var continuation: CheckedContinuation<CGImage, Error>?
-    private var captureTask: Task<Void, Never>?
-    private var frameGate = LongCaptureFrameGate()
-    private weak var nextButton: NSButton?
-    private weak var finishButton: NSButton?
-    private let overlapDetector = ImageOverlapDetector()
+    private let pollIntervalNanoseconds: UInt64 = 160_000_000
+
+    private var borderPanel: NSPanel?
+    private var borderView: LongCaptureBorderView?
+    private var sidePanel: NSPanel?
+    private var viewModel = LongCapturePreviewViewModel()
+
+    private var continuation: CheckedContinuation<LongCaptureOutcome, Error>?
+    private var activeTask: Task<Void, Never>?
+    private var captureFrame: (@MainActor () async throws -> (image: CGImage, scale: Double))?
+
+    private let processor = LongCaptureProcessor()
+    private var canvas: LongCaptureProcessor.Canvas?
+    private var consecutiveMismatches = 0
+    private var isResetting = false
+    private var isCompleting = false
 
     static func capture(
-        first: @MainActor @escaping () async throws -> (image: CGImage, scale: Double),
-        next: @MainActor @escaping () async throws -> (image: CGImage, scale: Double)
-    ) async throws -> CGImage {
+        globalSelectionRect: CGRect,
+        visibleScreenFrame: CGRect,
+        captureFrame: @MainActor @escaping () async throws -> (image: CGImage, scale: Double)
+    ) async throws -> LongCaptureOutcome {
         let controller = ManualLongCaptureController()
-        return try await controller.present(first: first, next: next)
+        return try await controller.present(
+            globalSelectionRect: globalSelectionRect,
+            visibleScreenFrame: visibleScreenFrame,
+            captureFrame: captureFrame
+        )
     }
 
     private func present(
-        first: @MainActor @escaping () async throws -> (image: CGImage, scale: Double),
-        next: @MainActor @escaping () async throws -> (image: CGImage, scale: Double)
-    ) async throws -> CGImage {
-        let firstFrame = try await first()
-        frames = [firstFrame.image]
-        captureNext = next
+        globalSelectionRect: CGRect,
+        visibleScreenFrame: CGRect,
+        captureFrame: @MainActor @escaping () async throws -> (image: CGImage, scale: Double)
+    ) async throws -> LongCaptureOutcome {
+        self.captureFrame = captureFrame
+
+        try await initializeCanvas(captureFrame)
 
         return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CGImage, Error>) in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<LongCaptureOutcome, Error>) in
                 guard !Task.isCancelled else {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
                 self.continuation = continuation
-                let panel = NSPanel(
-                    contentRect: CGRect(x: 0, y: 0, width: 420, height: 170),
-                    styleMask: [.titled, .closable],
-                    backing: .buffered,
-                    defer: false
+                self.bindViewModelActions()
+                self.showBorderOverlay(around: globalSelectionRect)
+                self.showSidePreviewPanel(
+                    nextTo: globalSelectionRect,
+                    visibleFrame: visibleScreenFrame
                 )
-                panel.title = "ClipForge 长截图"
-                panel.isReleasedWhenClosed = false
-                panel.delegate = self
-
-                let root = NSView(frame: CGRect(x: 0, y: 0, width: 420, height: 170))
-                let label = NSTextField(wrappingLabelWithString: "选区已固定。请在目标窗口中上下滚动内容，每次滚动后点击“采集下一帧”。完成后点击“生成长图”。")
-                label.frame = CGRect(x: 20, y: 92, width: 380, height: 54)
-                let countLabel = NSTextField(labelWithString: "已采集 1 帧")
-                countLabel.frame = CGRect(x: 20, y: 66, width: 180, height: 20)
-                countLabel.tag = 2001
-                let nextButton = NSButton(title: "采集下一帧", target: self, action: #selector(captureNextFrame))
-                nextButton.frame = CGRect(x: 20, y: 20, width: 110, height: 30)
-                let finishButton = NSButton(title: "生成长图", target: self, action: #selector(finishCapture))
-                finishButton.frame = CGRect(x: 140, y: 20, width: 100, height: 30)
-                let cancelButton = NSButton(title: "取消", target: self, action: #selector(cancelCapture))
-                cancelButton.frame = CGRect(x: 250, y: 20, width: 80, height: 30)
-                root.addSubview(label)
-                root.addSubview(countLabel)
-                root.addSubview(nextButton)
-                root.addSubview(finishButton)
-                root.addSubview(cancelButton)
-                panel.contentView = root
-                self.nextButton = nextButton
-                self.finishButton = finishButton
-                self.panel = panel
-                panel.center()
-                panel.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
+                self.startPollingLoop()
             }
         } onCancel: { [weak self] in
             Task { @MainActor in
@@ -81,143 +80,771 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
         }
     }
 
-    @objc private func captureNextFrame() {
-        guard let captureNext else { return }
-        switch frameGate.beginCapture() {
-        case .busy:
-            return
-        case .limitReached:
-            showError("长截图最多采集 \(maxFrames) 帧。")
-            return
-        case .started:
-            break
+    // MARK: - Canvas State
+
+    private func initializeCanvas(_ capture: @MainActor () async throws -> (image: CGImage, scale: Double)) async throws {
+        try Task.checkCancellation()
+        let frame = try await capture()
+        let initial = try await processor.begin(image: frame.image, scale: frame.scale)
+        try Task.checkCancellation()
+        canvas = initial.canvas
+        consecutiveMismatches = 0
+        viewModel.scrollEdge = .bottom
+        updatePreview(initial)
+        setStatus(.capturing)
+    }
+
+    private func setStatus(_ state: LongCaptureVisualState, _ message: String? = nil, paused: Bool = false) {
+        viewModel.state = state
+        viewModel.statusBanner = message
+        viewModel.isPaused = paused
+        borderView?.state = state
+    }
+
+    private func updatePreview(_ update: LongCaptureProcessor.Update) {
+        let tracker = update.canvas.tracker
+        if let image = update.preview {
+            viewModel.previewImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
         }
+        viewModel.pixelWidth = update.canvas.width
+        viewModel.pixelHeight = tracker.totalHeight
+        viewModel.lengthMultiplier = tracker.lengthMultiplier
+        let range = tracker.normalizedViewportRange
+        viewModel.viewportStart = range.start
+        viewModel.viewportEnd = range.end
+    }
 
-        nextButton?.isEnabled = false
-        finishButton?.isEnabled = false
-        captureTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            var appended = false
-            defer {
-                if !appended {
-                    self.frameGate.finishCapture(succeeded: false)
-                }
-                self.captureTask = nil
-                if self.continuation != nil {
-                    self.nextButton?.isEnabled = self.frameGate.canCapture
-                    self.finishButton?.isEnabled = true
-                }
-            }
+    // MARK: - Live Polling Loop
 
-            do {
-                let frame = try await captureNext()
-                guard self.continuation != nil, !Task.isCancelled else { return }
-                frames.append(frame.image)
-                frameGate.finishCapture(succeeded: true)
-                appended = true
-                if let label = panel?.contentView?.viewWithTag(2001) as? NSTextField {
-                    label.stringValue = "已采集 \(frames.count) 帧"
-                }
-            } catch {
-                guard self.continuation != nil, !(error is CancellationError) else { return }
-                showError(error.localizedDescription)
+    private func startPollingLoop() {
+        activeTask?.cancel()
+        activeTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: self?.pollIntervalNanoseconds ?? 160_000_000)
+                guard let self, !Task.isCancelled, self.continuation != nil, !self.viewModel.isPaused else { break }
+                await self.sampleAndStitchNextFrame()
             }
         }
     }
 
-    @objc private func finishCapture() {
-        guard !frameGate.isCapturing else { return }
+    private func sampleAndStitchNextFrame() async {
+        guard let captureFrame else { return }
+
+        do {
+            let captured = try await captureFrame()
+            try Task.checkCancellation()
+            guard let previous = canvas else { return }
+            let update = try await processor.sample(captured.image, previous: previous)
+            // Reset, pause, cancel and finish each cancel the owning task before
+            // replacing it. No await is permitted between this check and commit.
+            try Task.checkCancellation()
+            canvas = update.canvas
+            switch update.motion {
+            case .unchanged:
+                if consecutiveMismatches > 0 || viewModel.state == .warning {
+                    consecutiveMismatches = 0
+                    setStatus(.capturing)
+                }
+
+            case .noMatch:
+                consecutiveMismatches += 1
+                if consecutiveMismatches == 2 {
+                    setStatus(.warning, "画面重复或滚动过快，请回滚到上一位置")
+                }
+
+            case .scrolledDown, .scrolledUp:
+                consecutiveMismatches = 0
+                switch update.action {
+                case .none:
+                    break
+                case .appendBottom:
+                    viewModel.scrollEdge = .bottom
+                    viewModel.scrollPulse += 1
+                case .prependTop:
+                    viewModel.scrollEdge = .top
+                    viewModel.scrollPulse += 1
+                case .limitReached:
+                    let limit = previous.tracker.maxTotalHeight
+                    let reason = limit < LongCaptureLimits.maxOutputHeight ? "内存安全上限" : "高度上限"
+                    setStatus(.warning, "下一帧将超出\(reason)（\(limit) px），可保存或复制当前结果", paused: true)
+                    return
+                }
+                setStatus(.capturing)
+                updatePreview(update)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, continuation != nil else { return }
+            setStatus(.warning, "采帧异常：\(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Actions
+
+    private func bindViewModelActions() {
+        viewModel.onAction = { [weak self] action in
+            self?.complete(with: action)
+        }
+        viewModel.onTogglePause = { [weak self] in
+            self?.togglePause()
+        }
+        viewModel.onReset = { [weak self] in
+            self?.resetCapture()
+        }
+        viewModel.onCancel = { [weak self] in
+            self?.cancelCapture()
+        }
+    }
+
+    private func togglePause() {
+        guard continuation != nil, !isCompleting, !isResetting else { return }
+        if viewModel.isPaused {
+            consecutiveMismatches = 0
+            setStatus(.capturing)
+            startPollingLoop()
+        } else {
+            activeTask?.cancel()
+            setStatus(.paused, "已暂停拼接", paused: true)
+        }
+    }
+
+    private func resetCapture() {
+        guard let captureFrame, continuation != nil, !isCompleting else { return }
+        activeTask?.cancel()
+        isResetting = true
+        setStatus(.paused, "正在重新采集…", paused: true)
+        activeTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            do {
+                try await self.initializeCanvas(captureFrame)
+                guard !Task.isCancelled else { return }
+                self.isResetting = false
+                self.startPollingLoop()
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.isResetting = false
+                self.setStatus(.warning, "重置失败，已保留原截图。\(error.localizedDescription)", paused: true)
+            }
+        }
+    }
+
+    private func complete(with action: LongCaptureCompletionAction) {
+        guard !isCompleting, !isResetting, continuation != nil, let canvas else { return }
+        isCompleting = true
+        activeTask?.cancel()
+        setStatus(.paused, "正在生成长截图…", paused: true)
+        activeTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            do {
+                let image = try await self.processor.finish(canvas)
+                guard !Task.isCancelled, let continuation = self.continuation else { return }
+                self.continuation = nil
+                self.cleanupWindows()
+                continuation.resume(returning: LongCaptureOutcome(image: image, scale: canvas.scale, action: action))
+            } catch {
+                guard !Task.isCancelled, self.continuation != nil else { return }
+                self.isCompleting = false
+                self.setStatus(.warning, "生成失败，可重试或重置。\(error.localizedDescription)", paused: true)
+            }
+        }
+    }
+
+    private func cancelCapture() {
+        activeTask?.cancel()
         guard let continuation else { return }
         self.continuation = nil
-        cleanupPanel()
-        do {
-            continuation.resume(returning: try stitch(frames: frames))
-        } catch {
-            continuation.resume(throwing: error)
-        }
-    }
-
-    @objc private func cancelCapture() {
-        captureTask?.cancel()
-        captureTask = nil
-        frameGate.cancelCapture()
-        guard let continuation else {
-            cleanupPanel()
-            return
-        }
-        self.continuation = nil
-        cleanupPanel()
+        cleanupWindows()
         continuation.resume(throwing: CaptureError.cancelled)
-    }
-
-    func windowShouldClose(_ window: NSWindow) -> Bool {
-        cancelCapture()
-        return true
     }
 
     func windowWillClose(_ notification: Notification) {
         cancelCapture()
     }
 
-    private func stitch(frames: [CGImage]) throws -> CGImage {
-        guard let first = frames.first else {
-            throw CaptureError.unavailable("没有采集到长截图帧。")
-        }
-        guard frames.dropFirst().allSatisfy({ $0.width == first.width && $0.height > 0 }) else {
-            throw CaptureError.unavailable("长截图帧尺寸发生变化，请重新采集。")
-        }
-        let overlaps = frames.dropFirst().enumerated().map { index, frame in
-            overlapDetector.overlap(previous: frames[index], current: frame)
-        }
-        let totalHeight = first.height + frames.dropFirst().enumerated().reduce(0) { total, item in
-            let overlap = min(item.element.height - 1, max(0, overlaps[item.offset]))
-            return total + max(1, item.element.height - overlap)
-        }
-        guard totalHeight <= maxOutputHeight else {
-            throw CaptureError.unavailable("长截图高度超过安全上限 \(maxOutputHeight) 像素。")
-        }
-        guard let context = CGContext(
-            data: nil,
-            width: first.width,
-            height: totalHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: first.width * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            throw CaptureError.unavailable("无法创建长截图画布。")
-        }
+    // MARK: - Windows & Placement
 
-        var y = totalHeight - first.height
-        context.draw(first, in: CGRect(x: 0, y: y, width: first.width, height: first.height))
-        for (index, frame) in frames.dropFirst().enumerated() {
-            let overlap = min(frame.height - 1, max(0, overlaps[index]))
-            let visibleHeight = max(1, frame.height - overlap)
-            y -= visibleHeight
-            let sourceRect = CGRect(x: 0, y: 0, width: frame.width, height: visibleHeight)
-            guard let cropped = frame.cropping(to: sourceRect) else { continue }
-            context.draw(cropped, in: CGRect(x: 0, y: y, width: first.width, height: visibleHeight))
-        }
-        guard let result = context.makeImage() else {
-            throw CaptureError.unavailable("无法生成长截图。")
-        }
-        return result
+    private func showBorderOverlay(around globalSelectionRect: CGRect) {
+        let padding: CGFloat = 5
+        let overlayFrame = globalSelectionRect.insetBy(dx: -padding, dy: -padding)
+        let panel = NSPanel(
+            contentRect: overlayFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.level = .floating
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+        let view = LongCaptureBorderView(frame: CGRect(origin: .zero, size: overlayFrame.size), inset: padding)
+        panel.contentView = view
+        panel.orderFrontRegardless()
+        self.borderView = view
+        self.borderPanel = panel
     }
 
-    private func showError(_ message: String) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "长截图采集失败"
-        alert.informativeText = message
-        alert.runModal()
+    private func showSidePreviewPanel(nextTo globalSelectionRect: CGRect, visibleFrame: CGRect) {
+        let gap: CGFloat = 14
+        let edgeMargin: CGFloat = 12
+        let rightSpace = visibleFrame.maxX - globalSelectionRect.maxX - gap - edgeMargin
+        let leftSpace = globalSelectionRect.minX - visibleFrame.minX - gap - edgeMargin
+
+        let preferredWidth: CGFloat = 348
+        let minWidth: CGFloat = 248
+
+        let panelWidth: CGFloat
+        let x: CGFloat
+        if rightSpace >= minWidth {
+            panelWidth = min(preferredWidth, rightSpace)
+            x = globalSelectionRect.maxX + gap
+        } else if leftSpace >= minWidth {
+            panelWidth = min(preferredWidth, leftSpace)
+            x = globalSelectionRect.minX - gap - panelWidth
+        } else {
+            panelWidth = min(preferredWidth, max(minWidth, visibleFrame.width - edgeMargin * 2))
+            x = visibleFrame.maxX - panelWidth - edgeMargin
+        }
+
+        viewModel.compactButtons = panelWidth < 316
+
+        let desiredHeight = min(560, max(380, globalSelectionRect.height))
+        let panelSize = CGSize(width: panelWidth.rounded(), height: desiredHeight.rounded())
+        let idealY = globalSelectionRect.maxY - panelSize.height
+        let clampedY = max(
+            visibleFrame.minY + edgeMargin,
+            min(visibleFrame.maxY - panelSize.height - edgeMargin, idealY)
+        )
+        let panelFrame = CGRect(x: x.rounded(), y: clampedY.rounded(), width: panelSize.width, height: panelSize.height)
+
+        let hostingView = LongCaptureFirstMouseHostingView(
+            rootView: LongCaptureSidePreviewView(viewModel: viewModel)
+        )
+        hostingView.sizingOptions = []
+        hostingView.autoresizingMask = [.width, .height]
+        hostingView.frame = CGRect(origin: .zero, size: panelSize)
+
+        let panel = LongCaptureFloatingPanel(
+            contentRect: panelFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.shortcutHandler = { [weak self] shortcut in
+            guard let self else { return }
+            switch shortcut {
+            case .pin: self.complete(with: .pin)
+            case .copy: self.complete(with: .copy)
+            case .save: self.complete(with: .save)
+            case .ocr: self.complete(with: .ocr)
+            case .blur: break
+            case .close: self.cancelCapture()
+            }
+        }
+        panel.level = .floating
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.isMovableByWindowBackground = true
+        panel.acceptsMouseMovedEvents = true
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        panel.delegate = self
+
+        if #available(macOS 26.0, *) {
+            let glassView = LongCaptureFirstMouseGlassView(frame: CGRect(origin: .zero, size: panelSize))
+            glassView.style = .regular
+            glassView.cornerRadius = 20
+            glassView.autoresizingMask = [.width, .height]
+            glassView.contentView = hostingView
+            panel.contentView = glassView
+        } else {
+            panel.contentView = hostingView
+        }
+
+        panel.setFrame(panelFrame, display: true)
+        panel.orderFrontRegardless()
+        self.sidePanel = panel
     }
 
-    private func cleanupPanel() {
-        panel?.delegate = nil
-        panel?.orderOut(nil)
-        panel = nil
-        nextButton = nil
-        finishButton = nil
-        captureNext = nil
+    private func cleanupWindows() {
+        borderPanel?.orderOut(nil)
+        borderPanel = nil
+        borderView = nil
+
+        sidePanel?.delegate = nil
+        sidePanel?.orderOut(nil)
+        sidePanel = nil
+
+        activeTask = nil
+        captureFrame = nil
+        canvas = nil
+        viewModel.previewImage = nil
+    }
+}
+
+// MARK: - Border Overlay View
+
+private enum LongCaptureVisualState: Equatable {
+    case capturing
+    case warning
+    case paused
+}
+
+private final class LongCaptureBorderView: NSView {
+    private let inset: CGFloat
+    var state: LongCaptureVisualState = .capturing {
+        didSet {
+            if oldValue != state {
+                needsDisplay = true
+            }
+        }
+    }
+
+    init(frame: CGRect, inset: CGFloat) {
+        self.inset = inset
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let strokeColor: NSColor
+        switch state {
+        case .capturing:
+            strokeColor = NSColor.systemBlue
+        case .warning:
+            strokeColor = NSColor.systemOrange
+        case .paused:
+            strokeColor = NSColor.systemGray
+        }
+
+        let targetRect = bounds.insetBy(dx: inset - 1.5, dy: inset - 1.5)
+        let outerPath = NSBezierPath(roundedRect: targetRect, xRadius: 4, yRadius: 4)
+        outerPath.lineWidth = 2.5
+        strokeColor.withAlphaComponent(0.95).setStroke()
+        outerPath.stroke()
+
+        let innerPath = NSBezierPath(roundedRect: targetRect.insetBy(dx: -1.5, dy: -1.5), xRadius: 5, yRadius: 5)
+        innerPath.lineWidth = 1.0
+        NSColor.white.withAlphaComponent(0.7).setStroke()
+        innerPath.stroke()
+    }
+}
+
+// MARK: - Floating Panel Subclasses
+
+private final class LongCaptureFloatingPanel: NSPanel {
+    var shortcutHandler: ((ClipForgeShortcut) -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let shortcut = matchShortcut(event) {
+            shortcutHandler?(shortcut)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if let shortcut = matchShortcut(event) {
+            shortcutHandler?(shortcut)
+        } else {
+            super.keyDown(with: event)
+        }
+    }
+
+    private func matchShortcut(_ event: NSEvent) -> ClipForgeShortcut? {
+        let flags = event.modifierFlags
+        return ClipForgeShortcutMatcher.match(
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            keyCode: event.keyCode,
+            command: flags.contains(.command),
+            option: flags.contains(.option),
+            control: flags.contains(.control),
+            shift: flags.contains(.shift)
+        )
+    }
+}
+
+private final class LongCaptureFirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+@available(macOS 26.0, *)
+private final class LongCaptureFirstMouseGlassView: NSGlassEffectView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+private struct LongCaptureLegacyMaterialBackground: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = .hudWindow
+        nsView.blendingMode = .behindWindow
+        nsView.state = .active
+    }
+}
+
+private struct LongCaptureLegacyChromeModifier: ViewModifier {
+    let colorScheme: ColorScheme
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+        } else {
+            content
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(
+                            colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.82),
+                            lineWidth: 1
+                        )
+                )
+        }
+    }
+}
+
+// MARK: - Live Side Preview ViewModel & View (Matches CaptureResultToolbar Liquid Glass Style)
+
+@MainActor
+private final class LongCapturePreviewViewModel: ObservableObject {
+    enum ScrollEdge {
+        case top
+        case bottom
+    }
+
+    @Published var previewImage: NSImage?
+    @Published var pixelWidth: Int = 0
+    @Published var pixelHeight: Int = 0
+    @Published var lengthMultiplier: Double = 1.0
+    @Published var viewportStart: Double = 0
+    @Published var viewportEnd: Double = 1
+    @Published var state: LongCaptureVisualState = .capturing
+    @Published var statusBanner: String?
+    @Published var isPaused: Bool = false
+    @Published var compactButtons: Bool = false
+    @Published var scrollEdge: ScrollEdge = .bottom
+    @Published var scrollPulse: Int = 0
+
+    var onAction: ((LongCaptureCompletionAction) -> Void)?
+    var onTogglePause: (() -> Void)?
+    var onReset: (() -> Void)?
+    var onCancel: (() -> Void)?
+}
+
+private struct LongCaptureSidePreviewView: View {
+    @ObservedObject var viewModel: LongCapturePreviewViewModel
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var closeHovered = false
+    @State private var pauseHovered = false
+    @State private var resetHovered = false
+
+    private var statusDotColor: Color {
+        switch viewModel.state {
+        case .capturing: return Color(nsColor: .systemGreen)
+        case .warning: return Color(nsColor: .systemOrange)
+        case .paused: return .secondary
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            if #unavailable(macOS 26.0) {
+                LongCaptureLegacyMaterialBackground()
+            }
+
+            VStack(spacing: 10) {
+                headerRow
+                    .zIndex(1)
+                imagePreviewStage
+                actionToolbar
+                    .zIndex(2)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 10)
+        }
+        .modifier(LongCaptureLegacyChromeModifier(colorScheme: colorScheme))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(statusDotColor)
+                .frame(width: 6.5, height: 6.5)
+
+            Text("长截图")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.85))
+
+            Text("·")
+                .font(.system(size: 12))
+                .foregroundStyle(.tertiary)
+
+            Text("\(viewModel.pixelWidth) × \(viewModel.pixelHeight)")
+                .font(.system(size: 11.5, weight: .regular, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            if viewModel.lengthMultiplier > 1.05 {
+                Text(String(format: "%.1f×", viewModel.lengthMultiplier))
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.07))
+                    )
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                viewModel.onTogglePause?()
+            } label: {
+                Image(systemName: viewModel.isPaused ? "play.fill" : "pause.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(pauseHovered ? .primary : .secondary)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        Circle()
+                            .fill(Color.primary.opacity(pauseHovered ? 0.10 : 0.0))
+                    )
+            }
+            .buttonStyle(.plain)
+            .onHover { pauseHovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: pauseHovered)
+            .help(viewModel.isPaused ? "继续拼接" : "暂停拼接")
+
+            Button {
+                viewModel.onReset?()
+            } label: {
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(resetHovered ? .primary : .secondary)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        Circle()
+                            .fill(Color.primary.opacity(resetHovered ? 0.10 : 0.0))
+                    )
+            }
+            .buttonStyle(.plain)
+            .onHover { resetHovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: resetHovered)
+            .help("重置为当前画面")
+
+            Button {
+                viewModel.onCancel?()
+            } label: {
+                SVGIconView(icon: .close, size: 11, lineWidth: 1.9)
+                    .foregroundStyle(closeHovered ? .primary : .secondary)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        Circle()
+                            .fill(Color.primary.opacity(closeHovered ? 0.10 : 0.0))
+                    )
+            }
+            .buttonStyle(.plain)
+            .onHover { closeHovered = $0 }
+            .animation(.easeOut(duration: 0.12), value: closeHovered)
+            .help("取消 (Esc)")
+        }
+        .padding(.horizontal, 4)
+        .frame(height: 24)
+    }
+
+    private var imagePreviewStage: some View {
+        ZStack(alignment: .bottom) {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(colorScheme == .dark ? Color.black.opacity(0.20) : Color.black.opacity(0.035))
+
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(spacing: 0) {
+                        Color.clear
+                            .frame(height: 1)
+                            .id("long-preview-top")
+
+                        if let image = viewModel.previewImage {
+                            Image(nsImage: image)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fit)
+                                .frame(maxWidth: .infinity)
+                                .overlay {
+                                    if viewModel.lengthMultiplier > 1.05 {
+                                        GeometryReader { geo in
+                                            let topOffset = geo.size.height * viewModel.viewportStart
+                                            let bandHeight = max(10, geo.size.height * (viewModel.viewportEnd - viewModel.viewportStart))
+                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                .strokeBorder(
+                                                    Color.white.opacity(colorScheme == .dark ? 0.55 : 0.85),
+                                                    lineWidth: 1.5
+                                                )
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                        .fill(Color.white.opacity(colorScheme == .dark ? 0.06 : 0.10))
+                                                )
+                                                .frame(width: geo.size.width, height: bandHeight)
+                                                .offset(y: topOffset)
+                                        }
+                                    }
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                .padding(4)
+                        }
+
+                        Color.clear
+                            .frame(height: 1)
+                            .id("long-preview-bottom")
+                    }
+                }
+                .onChange(of: viewModel.scrollPulse) { _, _ in
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(
+                            viewModel.scrollEdge == .bottom ? "long-preview-bottom" : "long-preview-top",
+                            anchor: viewModel.scrollEdge == .bottom ? .bottom : .top
+                        )
+                    }
+                }
+            }
+
+            if let banner = viewModel.statusBanner {
+                Text(banner)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(viewModel.state == .warning ? Color(nsColor: .systemOrange) : .primary.opacity(0.85))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(colorScheme == .dark ? Color.black.opacity(0.72) : Color.white.opacity(0.88))
+                    )
+                    .padding(.bottom, 8)
+                    .allowsHitTesting(false)
+            } else if viewModel.lengthMultiplier <= 1.02 {
+                Text("在蓝框内缓慢上下滚动即可拼接")
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(colorScheme == .dark ? Color.black.opacity(0.55) : Color.white.opacity(0.82))
+                    )
+                    .padding(.bottom, 8)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06),
+                    lineWidth: 0.5
+                )
+        )
+    }
+
+    private var actionToolbar: some View {
+        HStack(spacing: 4) {
+            LongCaptureSVGActionButton(
+                icon: .pin,
+                title: viewModel.compactButtons ? nil : "贴图",
+                tooltip: "贴图 (⌘P)"
+            ) {
+                viewModel.onAction?(.pin)
+            }
+
+            LongCaptureSVGActionButton(
+                icon: .copy,
+                title: viewModel.compactButtons ? nil : "复制",
+                tooltip: "复制 (⌘C)"
+            ) {
+                viewModel.onAction?(.copy)
+            }
+
+            LongCaptureSVGActionButton(
+                icon: .save,
+                title: viewModel.compactButtons ? nil : "保存",
+                tooltip: "保存 (⌘S)"
+            ) {
+                viewModel.onAction?(.save)
+            }
+
+            LongCaptureSVGActionButton(
+                icon: .ocr,
+                title: viewModel.compactButtons ? nil : "提取文字",
+                tooltip: "提取文字 (⌘O)"
+            ) {
+                viewModel.onAction?(.ocr)
+            }
+        }
+        .frame(height: 36)
+    }
+}
+
+/// Restrained, borderless SVG action button matching CaptureResultToolbar's Liquid Glass chrome.
+private struct LongCaptureSVGActionButton: View {
+    let icon: ToolbarSVGIcon
+    let title: String?
+    let tooltip: String
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    private var hoverFillColor: Color {
+        guard isHovered else { return Color.clear }
+        return Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.075)
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                SVGIconView(icon: icon, size: 15, lineWidth: 1.7)
+                    .foregroundStyle(Color.primary.opacity(isHovered ? 1.0 : 0.86))
+
+                if let title {
+                    Text(title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Color.primary.opacity(isHovered ? 1.0 : 0.82))
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 34)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(hoverFillColor)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(tooltip)
+        .animation(.easeOut(duration: 0.12), value: isHovered)
     }
 }

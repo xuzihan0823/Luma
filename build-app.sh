@@ -2,11 +2,16 @@
 set -euo pipefail
 
 ROOT="${0:A:h}"
-APP="$ROOT/ClipForge.app"
+APP="$ROOT/Luma.app"
 BUILD_PATH="${BUILD_PATH:-$ROOT/.build}"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 
-swift build -c release --package-path "$ROOT" --build-path "$BUILD_PATH"
+# AppKit uses the linked SDK to choose its control appearance. Swift Build can
+# otherwise record the deployment target for both versions.
+MIN_OS="$(plutil -extract LSMinimumSystemVersion raw -o - "$ROOT/Packaging/Info.plist")"
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+swift build -c release --package-path "$ROOT" --build-path "$BUILD_PATH" \
+  -Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_OS" -Xlinker "$SDK_VERSION"
 PRODUCTS="$(swift build -c release --package-path "$ROOT" --build-path "$BUILD_PATH" --show-bin-path)"
 [[ -x "$PRODUCTS/ClipForge" ]] || { print -u2 "Missing release executable at $PRODUCTS/ClipForge"; exit 1; }
 
@@ -14,6 +19,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$PRODUCTS/ClipForge" "$APP/Contents/MacOS/ClipForge"
 cp "$ROOT/Packaging/Info.plist" "$APP/Contents/Info.plist"
+if [[ -f "$ROOT/Packaging/AppIcon.icns" ]]; then
+  cp "$ROOT/Packaging/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+fi
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 chmod +x "$APP/Contents/MacOS/ClipForge"
 

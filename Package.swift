@@ -19,6 +19,10 @@ let package = Package(
         .testTarget(
             name: "ClipForgeCoreTests",
             dependencies: ["ClipForgeCore"]
+        ),
+        .testTarget(
+            name: "ClipForgeAppTests",
+            dependencies: ["ClipForgeCore", "ClipForgeApp"]
         )
     ]
 )

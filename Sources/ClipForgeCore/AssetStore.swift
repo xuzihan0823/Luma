@@ -2,19 +2,23 @@ import Foundation
 
 public enum AssetStoreError: Error, LocalizedError, Sendable {
     case invalidFile(URL)
+    case unreadableIndex
 
     public var errorDescription: String? {
         switch self {
         case let .invalidFile(url):
             return "截图文件不存在或不是普通文件：\(url.path)"
+        case .unreadableIndex:
+            return "无法读取截图历史，已保留原索引。请检查存储目录和文件权限后重新启动。"
         }
     }
 }
 
 public actor AssetStore {
-    public let rootURL: URL
+    public nonisolated let rootURL: URL
     private let indexURL: URL
     private var assets: [UUID: CaptureAsset]
+    private let indexReadable: Bool
 
     public init() {
         self.init(rootURL: Self.defaultRootURL)
@@ -23,116 +27,118 @@ public actor AssetStore {
     public init(rootURL: URL) {
         self.rootURL = rootURL
         self.indexURL = rootURL.appendingPathComponent("assets.json")
-        self.assets = Self.loadAssets(from: indexURL)
+        let loaded = Self.loadAssets(from: indexURL)
+        self.assets = loaded ?? [:]
+        self.indexReadable = loaded != nil
     }
 
     public func register(_ asset: CaptureAsset) throws -> CaptureAsset {
+        guard indexReadable else { throw AssetStoreError.unreadableIndex }
         try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
         let previous = assets[asset.id]
-        let managedAsset = try managedAsset(for: asset)
-        assets[asset.id] = managedAsset
-
+        var created: [URL] = []
         do {
-            try persist()
+            let file = try stage(asset.fileURL, previous: previous?.fileURL, suffix: "image", id: asset.id, created: &created)
+            let thumbnail = try stage(asset.thumbnailURL, previous: previous?.thumbnailURL, suffix: "thumbnail", id: asset.id, created: &created)
+            let managed = CaptureAsset(
+                id: asset.id, createdAt: asset.createdAt, mode: asset.mode,
+                pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight,
+                scale: asset.scale, colorSpaceName: asset.colorSpaceName,
+                fileURL: file, thumbnailURL: thumbnail
+            )
+            if managed == previous { return managed }
+            var updated = assets
+            updated[asset.id] = managed
+            try commit(updated)
+            if let previous { cleanupFiles(for: previous, keeping: managed) }
+            return managed
         } catch {
-            assets[asset.id] = previous
-            cleanupFiles(for: managedAsset)
+            for url in created { try? FileManager.default.removeItem(at: url) }
             throw error
         }
-
-        if let previous {
-            cleanupFiles(for: previous, keeping: managedAsset)
-        }
-        return managedAsset
     }
 
     public func asset(for id: UUID) -> CaptureAsset? {
         assets[id]
     }
 
+    public static func stagingURL(in directory: URL, for id: UUID) -> URL {
+        directory.appendingPathComponent("incoming-\(id.uuidString).png")
+    }
+
+    /// Only the screen provider's staging PNG for this capture is consumed. External inputs are borrowed.
+    func registerCapture(_ asset: CaptureAsset) throws -> CaptureAsset {
+        defer {
+            if let url = asset.fileURL,
+               url.standardizedFileURL == Self.stagingURL(in: rootURL, for: asset.id).standardizedFileURL,
+               (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        return try register(asset)
+    }
+
     public func remove(_ id: UUID) throws {
         guard let asset = assets[id] else { return }
-        assets.removeValue(forKey: id)
-
-        do {
-            cleanupFiles(for: asset)
-            try persist()
-        } catch {
-            assets[id] = asset
-            throw error
-        }
+        var updated = assets
+        updated.removeValue(forKey: id)
+        try commit(updated)
+        cleanupFiles(for: asset)
     }
 
     public func allAssets() -> [CaptureAsset] {
         assets.values.sorted { $0.createdAt > $1.createdAt }
     }
 
-    private func managedAsset(for asset: CaptureAsset) throws -> CaptureAsset {
-        let fileURL = try copyIfNeeded(asset.fileURL, suffix: "image", id: asset.id)
-        let thumbnailURL: URL?
-        do {
-            thumbnailURL = try copyIfNeeded(asset.thumbnailURL, suffix: "thumbnail", id: asset.id)
-        } catch {
-            cleanupFiles(for: CaptureAsset(
-                id: asset.id,
-                createdAt: asset.createdAt,
-                mode: asset.mode,
-                pixelWidth: asset.pixelWidth,
-                pixelHeight: asset.pixelHeight,
-                scale: asset.scale,
-                colorSpaceName: asset.colorSpaceName,
-                fileURL: fileURL
-            ))
-            throw error
-        }
-        return CaptureAsset(
-            id: asset.id,
-            createdAt: asset.createdAt,
-            mode: asset.mode,
-            pixelWidth: asset.pixelWidth,
-            pixelHeight: asset.pixelHeight,
-            scale: asset.scale,
-            colorSpaceName: asset.colorSpaceName,
-            fileURL: fileURL,
-            thumbnailURL: thumbnailURL
-        )
+    public func recentAssets(limit: Int) -> [CaptureAsset] {
+        Array(allAssets().lazy.filter { asset in
+            guard let file = asset.fileURL else { return false }
+            return FileManager.default.isReadableFile(atPath: file.path)
+                && (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }.prefix(max(0, limit)))
     }
 
-    private func copyIfNeeded(_ source: URL?, suffix: String, id: UUID) throws -> URL? {
+    /// Commit a single index revision before retiring any files. Open pins and editors keep their assets.
+    @discardableResult
+    public func prune(since start: Date, before cutoff: Date, keeping protected: Set<UUID>) throws -> Set<UUID> {
+        guard indexReadable else { throw AssetStoreError.unreadableIndex }
+        let expired = assets.values.filter {
+            $0.createdAt >= start && $0.createdAt < cutoff && !protected.contains($0.id)
+        }
+        guard !expired.isEmpty else { return [] }
+        let ids = Set(expired.map(\.id))
+        try commit(assets.filter { !ids.contains($0.key) })
+        for item in expired { cleanupFiles(for: item) }
+        return ids
+    }
+
+    private func stage(_ source: URL?, previous: URL?, suffix: String, id: UUID, created: inout [URL]) throws -> URL? {
         guard let source else { return nil }
-        var destination = rootURL.appendingPathComponent("\(id.uuidString)-\(suffix)")
-        let extensionName = source.pathExtension
-        if extensionName.isEmpty == false {
-            destination.appendPathExtension(extensionName)
-        }
-        let standardizedSource = source.standardizedFileURL
-        let standardizedDestination = destination.standardizedFileURL
-        if standardizedSource == standardizedDestination {
-            return destination
-        }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: source.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+        guard source.isFileURL, (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
             throw AssetStoreError.invalidFile(source)
         }
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
-        }
-        if standardizedSource.pathComponents.starts(with: rootURL.standardizedFileURL.pathComponents) {
-            try FileManager.default.moveItem(at: source, to: destination)
-        } else {
-            try FileManager.default.copyItem(at: source, to: destination)
-        }
+        if source.standardizedFileURL == previous?.standardizedFileURL { return source }
+        // Keep the previous revision intact until both the image and thumbnail have been staged.
+        let name = "\(id.uuidString)-\(suffix)-\(UUID().uuidString)"
+        var destination = rootURL.appendingPathComponent(name)
+        if !source.pathExtension.isEmpty { destination.appendPathExtension(source.pathExtension) }
+        try FileManager.default.copyItem(at: source, to: destination)
+        created.append(destination)
         return destination
     }
 
     private func cleanupFiles(for asset: CaptureAsset, keeping keptAsset: CaptureAsset? = nil) {
         let keptURLs = Set([keptAsset?.fileURL, keptAsset?.thumbnailURL].compactMap { $0 }.map(\.standardizedFileURL))
-        let rootComponents = rootURL.standardizedFileURL.pathComponents
         for url in [asset.fileURL, asset.thumbnailURL].compactMap({ $0 }) {
             let standardizedURL = url.standardizedFileURL
-            guard standardizedURL.pathComponents.starts(with: rootComponents), !keptURLs.contains(standardizedURL) else {
-                continue
+            let name = url.deletingPathExtension().lastPathComponent
+            let isManaged = ["image", "thumbnail"].contains { suffix in
+                let prefix = "\(asset.id.uuidString)-\(suffix)"
+                return name == prefix || (name.hasPrefix(prefix + "-") && UUID(uuidString: String(name.dropFirst(prefix.count + 1))) != nil)
             }
+            guard isManaged, !keptURLs.contains(standardizedURL),
+                  standardizedURL.deletingLastPathComponent().path == rootURL.standardizedFileURL.path,
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
             do {
                 try FileManager.default.removeItem(at: url)
             } catch {
@@ -141,21 +147,27 @@ public actor AssetStore {
         }
     }
 
-    private func persist() throws {
-        let data = try JSONEncoder().encode(Array(assets.values))
+    private func commit(_ updated: [UUID: CaptureAsset]) throws {
+        guard indexReadable else { throw AssetStoreError.unreadableIndex }
+        let data = try JSONEncoder().encode(Array(updated.values))
         try data.write(to: indexURL, options: .atomic)
+        assets = updated
     }
 
-    private static func loadAssets(from indexURL: URL) -> [UUID: CaptureAsset] {
+    private static func loadAssets(from indexURL: URL) -> [UUID: CaptureAsset]? {
         do {
             let data = try Data(contentsOf: indexURL)
             let decoded = try JSONDecoder().decode([CaptureAsset].self, from: data)
-            return Dictionary(uniqueKeysWithValues: decoded.map { ($0.id, $0) })
-        } catch {
-            if FileManager.default.fileExists(atPath: indexURL.path) {
-                NSLog("ClipForge AssetStore 索引读取失败：\(error.localizedDescription)")
+            var loaded: [UUID: CaptureAsset] = [:]
+            for asset in decoded {
+                guard loaded.updateValue(asset, forKey: asset.id) == nil else { throw AssetStoreError.unreadableIndex }
             }
+            return loaded
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return [:]
+        } catch {
+            NSLog("ClipForge AssetStore 索引读取失败：\(error.localizedDescription)")
+            return nil
         }
     }
 

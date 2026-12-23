@@ -1,33 +1,47 @@
 import AppKit
 import CoreGraphics
-import ImageIO
 import ClipForgeCore
 
 @MainActor
 final class ResultActions {
     private enum ResultActionError: LocalizedError {
         case missingFile
-        case unreadableImage
         case clipboardWriteFailed
 
         var errorDescription: String? {
             switch self {
             case .missingFile:
                 return "截图文件不存在或无法读取。请重新截图。"
-            case .unreadableImage:
-                return "截图文件不是有效的 PNG 图像。请重新截图。"
             case .clipboardWriteFailed:
                 return "无法写入系统剪贴板。"
             }
         }
     }
 
-    private let ocrService = VisionOCRService()
-    private let ocrResultPanel = OCRResultPanelController()
-    private var ocrTask: Task<Void, Never>?
+    private let ocrService: any OCRRecognizing
+    let ocrResultPanel: OCRResultPanelController
+    private(set) var ocrTask: Task<Void, Never>?
     private var ocrRequestID = UUID()
+    private var inFlightOCRAssetID: UUID?
 
-    func copyImage(asset: CaptureAsset) {
+    init(
+        onOpenTranslationSettings: (() -> Void)? = nil,
+        ocrService: any OCRRecognizing = VisionOCRService(),
+        ocrResultPanel: OCRResultPanelController? = nil
+    ) {
+        self.ocrService = ocrService
+        self.ocrResultPanel = ocrResultPanel ?? OCRResultPanelController(onOpenSettings: onOpenTranslationSettings)
+        self.ocrResultPanel.setOnClose { [weak self] in
+            self?.cancelPendingOCR()
+        }
+    }
+
+    func refreshTranslationSettings() {
+        ocrResultPanel.refreshTranslationSettings(resetTargetLanguage: true)
+    }
+
+    @discardableResult
+    func copyImage(asset: CaptureAsset) -> Bool {
         do {
             let data = try imageData(asset: asset)
             let pasteboard = NSPasteboard.general
@@ -35,8 +49,10 @@ final class ResultActions {
             guard pasteboard.setData(data, forType: .png) else {
                 throw ResultActionError.clipboardWriteFailed
             }
+            return true
         } catch {
             showError(title: "复制失败", message: error.localizedDescription)
+            return false
         }
     }
 
@@ -45,7 +61,10 @@ final class ResultActions {
             let data = try imageData(asset: asset)
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.png]
-            panel.nameFieldStringValue = "ClipForge-\(asset.id.uuidString.prefix(6)).png"
+            panel.nameFieldStringValue = "Luma-\(asset.id.uuidString.prefix(6)).png"
+            if let defaultDirectory = GeneralSettings.load().resolvedSaveDirectoryURL() {
+                panel.directoryURL = defaultDirectory
+            }
             guard panel.runModal() == .OK, let url = panel.url else { return }
             try data.write(to: url, options: .atomic)
         } catch {
@@ -54,27 +73,52 @@ final class ResultActions {
     }
 
     func recognizeText(asset: CaptureAsset) {
+        if inFlightOCRAssetID == asset.id, ocrTask != nil {
+            ocrResultPanel.bringToFront()
+            return
+        }
+
         ocrTask?.cancel()
         let requestID = UUID()
         ocrRequestID = requestID
+        inFlightOCRAssetID = asset.id
+        ocrResultPanel.showLoading()
+
+        guard let url = asset.fileURL else {
+            inFlightOCRAssetID = nil
+            ocrTask = nil
+            ocrResultPanel.showRecognitionMessage(ResultActionError.missingFile.localizedDescription, isError: true)
+            return
+        }
+
         ocrTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let image = try image(asset: asset)
-                let lines = try await ocrService.recognize(image: image)
+                let lines = try await ocrService.recognize(fileURL: url)
                 try Task.checkCancellation()
                 guard requestID == ocrRequestID else { return }
+                inFlightOCRAssetID = nil
+                ocrTask = nil
                 let text = lines.map(\.text).joined(separator: "\n")
-                guard text.isEmpty == false else {
-                    showError(title: "没有识别到文字", message: "请尝试更清晰或更大的截图。")
+                guard text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+                    ocrResultPanel.showRecognitionMessage("没有识别到文字，请尝试更清晰或更大的截图。", isError: false)
                     return
                 }
                 ocrResultPanel.show(lines: lines)
             } catch {
                 guard !(error is CancellationError), requestID == ocrRequestID else { return }
-                showError(title: "OCR 失败", message: error.localizedDescription)
+                inFlightOCRAssetID = nil
+                ocrTask = nil
+                ocrResultPanel.showRecognitionMessage("OCR 失败：\(error.localizedDescription)", isError: true)
             }
         }
+    }
+
+    private func cancelPendingOCR() {
+        ocrTask?.cancel()
+        ocrTask = nil
+        inFlightOCRAssetID = nil
+        ocrRequestID = UUID()
     }
 
     private func imageData(asset: CaptureAsset) throws -> Data {
@@ -90,16 +134,7 @@ final class ResultActions {
         }
     }
 
-    private func image(asset: CaptureAsset) throws -> CGImage {
-        guard let url = asset.fileURL else { throw ResultActionError.missingFile }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            throw ResultActionError.unreadableImage
-        }
-        return image
-    }
-
-    private func showError(title: String, message: String) {
+    func showError(title: String, message: String) {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = title

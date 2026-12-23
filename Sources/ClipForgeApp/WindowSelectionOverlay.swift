@@ -7,11 +7,22 @@ struct WindowCaptureCandidate: Sendable, Equatable {
     let title: String
     let applicationName: String
     let layer: Int
+
+    func appKitFrame(primaryMaxY: CGFloat) -> CGRect {
+        CGRect(x: frame.minX, y: primaryMaxY - frame.maxY, width: frame.width, height: frame.height)
+    }
+
+    func localized(to screen: CGRect, primaryMaxY: CGFloat) -> Self? {
+        let global = appKitFrame(primaryMaxY: primaryMaxY)
+        guard global.intersects(screen) else { return nil }
+        return Self(id: id, frame: global.offsetBy(dx: -screen.minX, dy: -screen.minY),
+                    title: title, applicationName: applicationName, layer: layer)
+    }
 }
 
 @MainActor
 final class WindowSelectionOverlayController {
-    private var panel: NSPanel?
+    private var panels: [NSPanel] = []
     private var continuation: CheckedContinuation<UInt32, Error>?
 
     static func select(candidates: [WindowCaptureCandidate]) async throws -> UInt32 {
@@ -23,63 +34,53 @@ final class WindowSelectionOverlayController {
     }
 
     private func present(candidates: [WindowCaptureCandidate]) async throws -> UInt32 {
-        let union = candidates.reduce(CGRect.null) { $0.union($1.frame) }
-        guard union.isNull == false, union.isEmpty == false else {
-            throw CaptureError.unavailable("窗口坐标无效。")
-        }
+        let screens = NSScreen.screens
+        guard let primary = screens.first else { throw CaptureError.unavailable("没有找到可用显示器。") }
 
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<UInt32, Error>) in
             self.continuation = continuation
-            let panel = NSPanel(
-                contentRect: union,
-                styleMask: [.borderless, .nonactivatingPanel],
-                backing: .buffered,
-                defer: false
-            )
-            panel.level = .screenSaver
-            panel.backgroundColor = .clear
-            panel.isOpaque = false
-            panel.hasShadow = false
-            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            panel.isReleasedWhenClosed = false
-
-            let view = WindowSelectionOverlayView(
-                frame: CGRect(origin: .zero, size: union.size),
-                candidates: candidates.map {
-                    WindowCaptureCandidate(
-                        id: $0.id,
-                        frame: $0.frame.offsetBy(dx: -union.minX, dy: -union.minY),
-                        title: $0.title,
-                        applicationName: $0.applicationName,
-                        layer: $0.layer
-                    )
-                }
-            )
-            view.onSelect = { [weak self] id in self?.finish(with: id) }
-            view.onCancel = { [weak self] in self?.finish(with: CaptureError.cancelled) }
-            panel.contentView = view
-            self.panel = panel
-            panel.makeKeyAndOrderFront(nil)
+            // A single spanning window is clipped when displays have separate Spaces.
+            panels = screens.map { screen in
+                let local = candidates.compactMap { $0.localized(to: screen.frame, primaryMaxY: primary.frame.maxY) }
+                return makePanel(frame: screen.frame, candidates: local)
+            }
             NSApp.activate(ignoringOtherApps: true)
-            view.window?.makeFirstResponder(view)
+            for panel in panels { panel.orderFrontRegardless() }
+            let focused = panels.first { $0.frame.contains(NSEvent.mouseLocation) } ?? panels.first
+            focused?.makeKey()
         }
     }
 
-    private func finish(with id: UInt32) {
-        guard let continuation else { return }
-        self.continuation = nil
-        panel?.orderOut(nil)
-        panel = nil
-        continuation.resume(returning: id)
+    private func makePanel(frame: CGRect, candidates: [WindowCaptureCandidate]) -> NSPanel {
+        let panel = KeyableWindowOverlayPanel(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        panel.level = .screenSaver
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.acceptsMouseMovedEvents = true
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        panel.isReleasedWhenClosed = false
+        let view = WindowSelectionOverlayView(frame: CGRect(origin: .zero, size: frame.size), candidates: candidates)
+        view.onSelect = { [weak self] id in self?.finish(.success(id)) }
+        view.onCancel = { [weak self] in self?.finish(.failure(CaptureError.cancelled)) }
+        panel.contentView = view
+        panel.makeFirstResponder(view)
+        return panel
     }
 
-    private func finish(with error: Error) {
+    private func finish(_ result: Result<UInt32, Error>) {
         guard let continuation else { return }
         self.continuation = nil
-        panel?.orderOut(nil)
-        panel = nil
-        continuation.resume(throwing: error)
+        for panel in panels { panel.orderOut(nil) }
+        panels.removeAll()
+        continuation.resume(with: result)
     }
+}
+
+private final class KeyableWindowOverlayPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
 }
 
 private final class WindowSelectionOverlayView: NSView {
@@ -100,12 +101,17 @@ private final class WindowSelectionOverlayView: NSView {
     }
 
     override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func rightMouseDown(with event: NSEvent) {
+        onCancel?()
+    }
 
     override func updateTrackingAreas() {
         trackingAreas.forEach(removeTrackingArea)
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self
         )
         addTrackingArea(area)
@@ -115,6 +121,11 @@ private final class WindowSelectionOverlayView: NSView {
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         hoveredID = candidate(at: point)?.id
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoveredID = nil
         needsDisplay = true
     }
 

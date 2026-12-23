@@ -1,7 +1,7 @@
 import Carbon.HIToolbox
 import Foundation
 
-enum GlobalHotKeyCommand: UInt32 {
+enum GlobalHotKeyCommand: UInt32, CaseIterable {
     case region = 1
     case display = 2
     case window = 3
@@ -61,10 +61,10 @@ enum HotKeyOption: String, CaseIterable, Codable {
 }
 
 struct HotKeyPreferences: Codable, Equatable, Sendable {
-    var region: HotKeyOption = .commandShift2
-    var display: HotKeyOption = .commandShift3
-    var window: HotKeyOption = .commandShift4
-    var longCapture: HotKeyOption = .commandShift5
+    var region: HotKeyOption = .commandControl2
+    var display: HotKeyOption = .commandControl3
+    var window: HotKeyOption = .commandControl4
+    var longCapture: HotKeyOption = .commandControl5
 
     static let defaults = HotKeyPreferences()
     private static let userDefaultsKey = "ClipForge.hotKeyPreferences"
@@ -112,25 +112,39 @@ final class GlobalHotKeyManager {
     var onCommand: ((GlobalHotKeyCommand) -> Void)?
     var onRegistrationFailure: ((GlobalHotKeyCommand) -> Void)?
 
-    private var hotKeys: [UInt32: EventHotKeyRef] = [:]
+    typealias Register = (HotKeyOption, EventHotKeyID) -> (() -> Void)?
+    private let register: Register
+    private let usesCarbon: Bool
+    private var unregister: [HotKeyOption: () -> Void] = [:]
+    private var commands: [UInt32: GlobalHotKeyCommand] = [:]
     private var eventHandler: EventHandlerRef?
     private let signature: OSType = 0x43464748
     private(set) var preferences = HotKeyPreferences.defaults
+    private(set) var unavailable: [GlobalHotKeyCommand] = []
+    var onAvailabilityChanged: (() -> Void)?
 
-    init() {
-        installEventHandler()
+    init(register: Register? = nil) {
+        usesCarbon = register == nil
+        self.register = register ?? { option, id in
+            var ref: EventHotKeyRef?
+            let status = RegisterEventHotKey(option.keyCode, option.modifiers, id, GetApplicationEventTarget(), 0, &ref)
+            guard status == noErr, let ref else { return nil }
+            return { UnregisterEventHotKey(ref) }
+        }
     }
 
     func stop() {
-        stopHotKeys()
+        unregister.values.forEach { $0() }
+        unregister.removeAll()
+        commands.removeAll()
         if let eventHandler {
             RemoveEventHandler(eventHandler)
             self.eventHandler = nil
         }
     }
 
-    func registerDefaults() {
-        _ = apply(HotKeyPreferences.load())
+    func registerDefaults(_ saved: HotKeyPreferences = .load()) {
+        _ = install(saved.hasDuplicates ? .defaults : saved, allowPartial: true)
     }
 
     @discardableResult
@@ -139,52 +153,45 @@ final class GlobalHotKeyManager {
             onRegistrationFailure?(.region)
             return false
         }
-        let previousPreferences = self.preferences
-        stopHotKeys()
-        let registration = registerAll(preferences)
-        if registration.failedCommand == nil {
-            hotKeys = registration.refs
-            self.preferences = preferences
-            return true
-        }
-
-        let failedCommand = registration.failedCommand!
-        let restoration = registerAll(previousPreferences)
-        hotKeys = restoration.refs
-        if restoration.failedCommand == nil {
-            self.preferences = previousPreferences
-        }
-        onRegistrationFailure?(failedCommand)
-        return false
+        return install(preferences, allowPartial: false)
     }
 
-    private func stopHotKeys() {
-        hotKeys.values.forEach { UnregisterEventHotKey($0) }
-        hotKeys.removeAll()
-    }
-
-    private func registerAll(_ preferences: HotKeyPreferences) -> (refs: [UInt32: EventHotKeyRef], failedCommand: GlobalHotKeyCommand?) {
-        var refs: [UInt32: EventHotKeyRef] = [:]
-        for command in [GlobalHotKeyCommand.region, .display, .window, .longCapture] {
-            let option = preferences.option(for: command)
-            let hotKeyID = EventHotKeyID(signature: signature, id: command.rawValue)
-            var hotKeyRef: EventHotKeyRef?
-            let status = RegisterEventHotKey(
-                option.keyCode,
-                option.modifiers,
-                hotKeyID,
-                GetApplicationEventTarget(),
-                0,
-                &hotKeyRef
-            )
-            if status == noErr, let hotKeyRef {
-                refs[command.rawValue] = hotKeyRef
-            } else {
-                refs.values.forEach { UnregisterEventHotKey($0) }
-                return ([:], command)
+    // Carbon IDs identify physical combinations so swaps can reuse live registrations.
+    private func install(_ preferences: HotKeyPreferences, allowPartial: Bool) -> Bool {
+        if usesCarbon && eventHandler == nil {
+            installEventHandler()
+            guard eventHandler != nil else {
+                if allowPartial { self.preferences = preferences }
+                unavailable = GlobalHotKeyCommand.allCases
+                onAvailabilityChanged?()
+                return false
             }
         }
-        return (refs, nil)
+        var pending: [HotKeyOption: () -> Void] = [:]
+        var bindings: [UInt32: GlobalHotKeyCommand] = [:]
+        var failed: [GlobalHotKeyCommand] = []
+        for command in GlobalHotKeyCommand.allCases {
+            let option = preferences.option(for: command)
+            let id = EventHotKeyID(signature: signature, id: option.keyCode | (option.modifiers << 8))
+            if let release = unregister[option] ?? register(option, id) {
+                pending[option] = release
+                bindings[id.id] = command
+            } else {
+                failed.append(command)
+                onRegistrationFailure?(command)
+            }
+        }
+        if !failed.isEmpty && !allowPartial {
+            for (option, release) in pending where unregister[option] == nil { release() }
+            return false
+        }
+        for (option, release) in unregister where pending[option] == nil { release() }
+        unregister = pending
+        commands = bindings
+        self.preferences = preferences
+        unavailable = failed
+        onAvailabilityChanged?()
+        return failed.isEmpty
     }
 
     private func installEventHandler() {
@@ -208,10 +215,10 @@ final class GlobalHotKeyManager {
                     nil,
                     &hotKeyID
                 )
-                guard status == noErr,
-                      hotKeyID.signature == manager.signature,
-                      let command = GlobalHotKeyCommand(rawValue: hotKeyID.id) else { return noErr }
+                guard status == noErr, hotKeyID.signature == manager.signature else { return noErr }
+                let id = hotKeyID.id
                 Task { @MainActor in
+                    guard let command = manager.commands[id] else { return }
                     manager.onCommand?(command)
                 }
                 return noErr

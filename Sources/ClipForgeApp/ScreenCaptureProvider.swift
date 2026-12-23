@@ -7,9 +7,14 @@ import ClipForgeCore
 
 struct ScreenCaptureProvider: CaptureProvider {
     private let assetDirectory: URL
+    private let onLongCaptureAction: (@MainActor @Sendable (LongCaptureCompletionAction) -> Void)?
 
-    init(assetDirectory: URL = AssetStore.defaultRootURL) {
+    init(
+        assetDirectory: URL = AssetStore.defaultRootURL,
+        onLongCaptureAction: (@MainActor @Sendable (LongCaptureCompletionAction) -> Void)? = nil
+    ) {
         self.assetDirectory = assetDirectory
+        self.onLongCaptureAction = onLongCaptureAction
     }
 
     func capture(mode: CaptureMode) async throws -> CaptureAsset {
@@ -17,7 +22,7 @@ struct ScreenCaptureProvider: CaptureProvider {
             throw CaptureError.permissionDenied
         }
 
-        let shareableContent = try await SCShareableContent.current
+        let shareableContent = try await fetchShareableContent()
         if mode == .longCapture {
             let screenInfo = await currentScreenInfo()
             let displayID = screenInfo.displayID
@@ -29,15 +34,30 @@ struct ScreenCaptureProvider: CaptureProvider {
             let screenFrame = screenInfo.frame == .zero
                 ? CGRect(x: 0, y: 0, width: display.width, height: display.height)
                 : screenInfo.frame
+            let visibleFrame = screenInfo.visibleFrame == .zero ? screenFrame : screenInfo.visibleFrame
             let selection = try await SelectionOverlayController.select(screenFrame: screenFrame)
-            let regionSize = selection.size
-            let targetDisplayID = display.displayID
-            let image = try await ManualLongCaptureController.capture(
-                first: { try await self.captureRegionFrame(displayID: targetDisplayID, selection: selection, screenSize: screenFrame.size) },
-                next: { try await self.captureRegionFrame(displayID: targetDisplayID, selection: selection, screenSize: screenFrame.size) }
+            let globalSelectionRect = CGRect(
+                x: screenFrame.origin.x + selection.origin.x,
+                y: screenFrame.origin.y + selection.origin.y,
+                width: selection.width,
+                height: selection.height
             )
-            let scale = max(1, Double(image.width) / max(1, regionSize.width))
-            return try makeAsset(image: image, mode: mode, scale: scale)
+
+            let sampler = LongCaptureRegionSampler(
+                displayID: display.displayID,
+                selection: selection,
+                screenSize: screenFrame.size
+            )
+
+            let outcome = try await ManualLongCaptureController.capture(
+                globalSelectionRect: globalSelectionRect,
+                visibleScreenFrame: visibleFrame,
+                captureFrame: {
+                    try await sampler.captureNext()
+                }
+            )
+            await onLongCaptureAction?(outcome.action)
+            return try makeAsset(image: outcome.image, mode: mode, scale: outcome.scale)
         }
 
         if mode == .window {
@@ -82,7 +102,7 @@ struct ScreenCaptureProvider: CaptureProvider {
         let screenFrame = screenInfo.frame == .zero
             ? CGRect(x: 0, y: 0, width: display.width, height: display.height)
             : screenInfo.frame
-        let selection = try await SelectionOverlayController.select(screenFrame: screenFrame)
+        let selection = try await SelectionOverlayController.select(screenFrame: screenFrame, frozenImage: frame.image)
         let mapper = PixelCoordinateMapper(pointSize: screenFrame.size, scale: frame.scale)
         let pixelRect = mapper.pixelRect(for: selection)
 
@@ -93,7 +113,15 @@ struct ScreenCaptureProvider: CaptureProvider {
         return try makeAsset(image: materialized, mode: mode, scale: frame.scale)
     }
 
-    private func currentScreenInfo() async -> (displayID: CGDirectDisplayID, frame: CGRect) {
+    private func fetchShareableContent() async throws -> SCShareableContent {
+        do {
+            return try await SCShareableContent.current
+        } catch let error as NSError where error.domain == SCStreamErrorDomain && error.code == SCStreamError.userDeclined.rawValue {
+            throw CaptureError.permissionDenied
+        }
+    }
+
+    private func currentScreenInfo() async -> (displayID: CGDirectDisplayID, frame: CGRect, visibleFrame: CGRect) {
         await MainActor.run {
             let mouseLocation = NSEvent.mouseLocation
             let screen = NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) })
@@ -101,7 +129,7 @@ struct ScreenCaptureProvider: CaptureProvider {
                 ?? NSScreen.screens.first
             let displayID = (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
                 ?? CGMainDisplayID()
-            return (displayID, screen?.frame ?? .zero)
+            return (displayID, screen?.frame ?? .zero, screen?.visibleFrame ?? .zero)
         }
     }
 
@@ -123,21 +151,10 @@ struct ScreenCaptureProvider: CaptureProvider {
         return try await captureFrame(display: display)
     }
 
-    private func captureRegionFrame(
-        displayID: CGDirectDisplayID,
-        selection: CGRect,
-        screenSize: CGSize
+    fileprivate static func captureFrame(
+        filter: SCContentFilter,
+        pointSize: CGSize
     ) async throws -> (image: CGImage, scale: Double) {
-        let frame = try await captureFrame(displayID: displayID)
-        let mapper = PixelCoordinateMapper(pointSize: screenSize, scale: frame.scale)
-        let pixelRect = mapper.pixelRect(for: selection)
-        guard let cropped = frame.image.cropping(to: pixelRect) else {
-            throw CaptureError.unavailable("长截图区域超出显示器范围。")
-        }
-        return (try materialize(cropped), frame.scale)
-    }
-
-    private func captureFrame(filter: SCContentFilter, pointSize: CGSize) async throws -> (image: CGImage, scale: Double) {
         let displayScale = max(1, Double(filter.pointPixelScale))
         let configuration = SCStreamConfiguration()
         configuration.width = max(1, Int(pointSize.width * displayScale))
@@ -150,17 +167,23 @@ struct ScreenCaptureProvider: CaptureProvider {
         return (image, displayScale)
     }
 
+    private func captureFrame(filter: SCContentFilter, pointSize: CGSize) async throws -> (image: CGImage, scale: Double) {
+        try await Self.captureFrame(filter: filter, pointSize: pointSize)
+    }
+
     private func makeAsset(image: CGImage, mode: CaptureMode, scale: Double) throws -> CaptureAsset {
-        CaptureAsset(
+        let id = UUID()
+        return CaptureAsset(
+            id: id,
             mode: mode,
             pixelWidth: image.width,
             pixelHeight: image.height,
             scale: scale,
-            fileURL: try writePNG(image: image)
+            fileURL: try writePNG(image: image, id: id)
         )
     }
 
-    private func materialize(_ image: CGImage) throws -> CGImage {
+    fileprivate static func materialize(_ image: CGImage) throws -> CGImage {
         let colorSpace = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
         guard let context = CGContext(
             data: nil,
@@ -180,7 +203,11 @@ struct ScreenCaptureProvider: CaptureProvider {
         return result
     }
 
-    private func captureImage(
+    private func materialize(_ image: CGImage) throws -> CGImage {
+        try Self.materialize(image)
+    }
+
+    fileprivate static func captureImage(
         filter: SCContentFilter,
         configuration: SCStreamConfiguration
     ) async throws -> CGImage {
@@ -200,17 +227,93 @@ struct ScreenCaptureProvider: CaptureProvider {
         }
     }
 
-    private func writePNG(image: CGImage) throws -> URL {
+    private func writePNG(image: CGImage, id: UUID) throws -> URL {
         try FileManager.default.createDirectory(at: assetDirectory, withIntermediateDirectories: true)
 
-        let url = assetDirectory.appendingPathComponent("incoming-\(UUID().uuidString).png")
+        let url = AssetStore.stagingURL(in: assetDirectory, for: id)
         guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
             throw CaptureError.unavailable("无法创建 PNG 输出。")
         }
         CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else {
+            try? FileManager.default.removeItem(at: url)
             throw CaptureError.unavailable("无法写入 PNG 文件。")
         }
         return url
+    }
+}
+
+private actor LongCaptureRegionSampler {
+    private let displayID: CGDirectDisplayID
+    private let selection: CGRect
+    private let screenSize: CGSize
+    private var cachedFilter: SCContentFilter?
+    private var cachedPointSize: CGSize = .zero
+
+    init(displayID: CGDirectDisplayID, selection: CGRect, screenSize: CGSize) {
+        self.displayID = displayID
+        self.selection = selection
+        self.screenSize = screenSize
+    }
+
+    func captureNext() async throws -> (image: CGImage, scale: Double) {
+        let (filter, pointSize) = try await resolveFilter()
+        let displayScale = max(1, Double(filter.pointPixelScale))
+        let configuration = SCStreamConfiguration()
+        configuration.width = max(1, Int(pointSize.width * displayScale))
+        configuration.height = max(1, Int(pointSize.height * displayScale))
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration.showsCursor = false
+        configuration.capturesAudio = false
+
+        let fullImage: CGImage = try await withCheckedThrowingContinuation { continuation in
+            SCScreenshotManager.captureImage(
+                contentFilter: filter,
+                configuration: configuration
+            ) { image, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if let image {
+                    continuation.resume(returning: image)
+                } else {
+                    continuation.resume(throwing: CaptureError.unavailable("屏幕采集没有返回图像。"))
+                }
+            }
+        }
+        let mapper = PixelCoordinateMapper(pointSize: screenSize, scale: displayScale)
+        let pixelRect = mapper.pixelRect(for: selection)
+        guard let cropped = fullImage.cropping(to: pixelRect) else {
+            throw CaptureError.unavailable("长截图区域超出显示器范围。")
+        }
+        return (try ScreenCaptureProvider.materialize(cropped), displayScale)
+    }
+
+    private func resolveFilter() async throws -> (SCContentFilter, CGSize) {
+        if let cachedFilter {
+            return (cachedFilter, cachedPointSize)
+        }
+        let content = try await SCShareableContent.current
+        guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
+            throw CaptureError.unavailable("显示器已经断开。")
+        }
+        let currentProcessID = ProcessInfo.processInfo.processIdentifier
+        let excludedApps = content.applications.filter { $0.processID == currentProcessID }
+        let filter: SCContentFilter
+        if excludedApps.isEmpty == false {
+            filter = SCContentFilter(
+                display: display,
+                excludingApplications: excludedApps,
+                exceptingWindows: []
+            )
+        } else {
+            let excludedWindows = content.windows.filter {
+                $0.owningApplication?.processID == currentProcessID
+            }
+            filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
+        }
+        let pointSize = CGSize(width: display.width, height: display.height)
+        cachedFilter = filter
+        cachedPointSize = pointSize
+        return (filter, pointSize)
     }
 }

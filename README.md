@@ -1,6 +1,7 @@
 # ClipForge MVP
 
 这是 ClipForge 的 Swift 原生工程骨架。当前版本已经接入 ScreenCaptureKit 的鼠标所在显示器、区域和活动窗口截图链路，并提供全局热键、贴纸、保存、剪贴板和 OCR 菜单动作。
+截图结果工具栏和菜单栏现在也提供智能模糊入口。编辑器在本机使用 Vision 检测文字、敏感信息、二维码和人脸，使用 Core Image 生成非破坏性遮蔽并把结果保存为新的派生 PNG。
 
 ## 目录
 
@@ -13,15 +14,28 @@
 - `Sources/ClipForgeApp/SelectionOverlay.swift` 提供冻结帧上的区域选区覆盖层。
 - `Sources/ClipForgeApp/PinWindowManager.swift` 创建可移动、可缩放、可置顶的贴纸窗口。
 - `Sources/ClipForgeApp/OCRService.swift` 封装 Vision 中文和英文 OCR。
-- `Sources/ClipForgeApp/OCRResultPanel.swift` 展示原文、复制按钮和当前 SDK 中 macOS 26+ 的系统翻译入口。
-- `Sources/ClipForgeApp/ResultActions.swift` 负责图片复制、保存和 OCR 文字复制。
-- `Sources/ClipForgeApp/GlobalHotKeyManager.swift` 注册 Cmd + Shift + 2/3/4 全局快捷键。
-- `Sources/ClipForgeApp/HotKeySettingsController.swift` 提供快捷键选择、冲突校验和持久化。
+- `Sources/ClipForgeApp/OCRResultPanel.swift` 展示原文、译文、目标语言切换、复制按钮与翻译设置入口。
+- `Sources/ClipForgeCore/TranslationService.swift` 定义可注入的翻译请求、结果、错误和请求序列门控。
+- `Sources/ClipForgeCore/AppSettings.swift` 定义通用保存路径与翻译偏好持久化模型。
+- `Sources/ClipForgeCore/TranslationProviders.swift` 实现 OpenAI 兼容接口、DeepL 和 Google Translate 翻译适配器。
+- `Sources/ClipForgeApp/KeychainStore.swift` 使用 macOS 钥匙串按服务商独立保存翻译 API Key。
+- `Sources/ClipForgeApp/TranslationServiceRouter.swift` 按当前设置动态路由 Apple 系统翻译与第三方翻译服务。
+- `Sources/ClipForgeApp/ResultActions.swift` 负责图片复制、保存（支持默认保存目录）和 OCR 文字复制。
+- `Sources/ClipForgeApp/GlobalHotKeyManager.swift` 注册 Cmd + Shift + 2/3/4/5 全局快捷键。
+- `Sources/ClipForgeApp/SettingsWindowController.swift` 提供统一多标签设置窗口（通用、快捷键、翻译）。
+- `Sources/ClipForgeApp/HotKeySettingsController.swift` 提供设置窗口中的快捷键配置标签页视图。
 - `Sources/ClipForgeCore/PixelCoordinateMapper.swift` 处理 Retina 选区到像素坐标的转换。
 - `Sources/ClipForgeApp/WindowSelectionOverlay.swift` 提供窗口高亮和点击选择。
-- `Sources/ClipForgeApp/ManualLongCaptureController.swift` 提供固定选区、用户滚动、逐帧采集和长图生成的 Beta 流程。
-- `Sources/ClipForgeApp/ImageOverlapDetector.swift` 根据相邻帧亮度采样估算重叠高度，检测失败时回退到安全比例。
+- `Sources/ClipForgeApp/ManualLongCaptureController.swift` 提供固定选区外边框高亮、侧边实时缩略图与长度预览、上下滚动自动拼接以及复制/保存/贴纸/OCR 一键完成流程。
+- `Sources/ClipForgeCore/LongCaptureStitcher.swift` 实现双向像素级粗精重叠匹配器与虚拟视口防重复拼接状态机。
+- `Sources/ClipForgeApp/ImageOverlapDetector.swift` 封装 CGImage 签名提取、上下新区域裁剪、缩略图生成与最终全分辨率拼接。
 - `Sources/ClipForgeApp/CaptureResultToolbar.swift` 在每次截图完成后提供复制、保存、贴纸和 OCR 操作。
+- `Sources/ClipForgeCore/RedactionModels.swift` 定义 Top-Left 归一化坐标、非破坏性遮蔽文档、样式与来源。
+- `Sources/ClipForgeCore/SensitiveTextDetector.swift` 在本地识别手机号、邮箱、证件号、银行卡、网络地址和常见密钥。
+- `Sources/ClipForgeCore/RedactionSettings.swift` 持久化最近使用的模糊样式、强度和画笔参数。
+- `Sources/ClipForgeApp/SmartRedactionDetector.swift` 使用 Vision 异步检测文字、敏感子串、二维码和人脸。
+- `Sources/ClipForgeApp/RedactionRenderer.swift` 共享 Metal Core Image 上下文，支持全分辨率导出和超长截图分块保护。
+- `Sources/ClipForgeApp/BlurEditorWindowController.swift` 提供智能模糊编辑窗口，并把派生 PNG 注册为最新资产。
 - `Tests/ClipForgeCoreTests` 验证纯 Swift 核心契约。
 
 ## 验证
@@ -47,9 +61,11 @@ swift test
 
 ## 当前边界
 
-- 长截图固定区域和手动滚动流程已经可用，最多 30 帧、输出高度最多 200000 像素。
-- 重叠高度使用相邻帧亮度采样估算，低质量内容会回退到保守重叠比例。
-- 系统翻译入口按当前 SDK 的 TranslationSession 可用性运行。当前 SDK 标注为 macOS 26+，较低系统仍可使用 OCR 和复制。
+- 滚动长截图支持框选区域后在蓝框内上下滚动自动实时拼接，并在侧边预览当前长度与视口位置，输出高度上限 200000 像素。
+- 重叠匹配采用排除右侧滚动条区域的双向粗精像素级搜索，并由虚拟视口状态机防止静止或来回滚动产生重复拼接。
+- 系统翻译入口按当前 SDK 的 TranslationSession 可用性运行。当前 SDK 标注为 macOS 26+，较低系统仍可使用 OCR、复制或切换到第三方翻译服务。
+- 翻译支持 Apple `TranslationSession` 以及 OpenAI 兼容接口、DeepL、Google Translate 适配器。可在菜单栏「设置…（⌘,）」的「翻译」标签页中配置服务商、API Key（加密存于 macOS 钥匙串）与默认语言，并支持「测试翻译」。
+- 智能模糊支持马赛克、高斯模糊、毛玻璃和纯色遮蔽，编辑文档带撤销/重做，超大图导出按局部裁剪处理以避开 Metal 纹理上限。
 - 当前工程已经具备 MVP 功能闭环。后续增强方向是 Instruments 性能基线、更多语言和 Rust 算法后端。
 
 ## 发布和已知限制
