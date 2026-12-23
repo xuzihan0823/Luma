@@ -18,14 +18,6 @@ enum BlurEditorTool: String, CaseIterable, Identifiable {
         case .brush: return "画笔"
         }
     }
-
-    var systemImage: String {
-        switch self {
-        case .smart: return "sparkles"
-        case .rectangle: return "rectangle.dashed"
-        case .brush: return "paintbrush.pointed"
-        }
-    }
 }
 
 enum BlurStyleKind: String, CaseIterable, Identifiable {
@@ -71,6 +63,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
     private let onCompleted: ((CaptureAsset) -> Void)?
     private let viewModel = BlurEditorViewModel()
 
+    private lazy var editorToolbar = BlurEditorToolbar(viewModel: viewModel)
     private var panel: BlurEditorPanel?
     private var asset: CaptureAsset?
     private var detectionTask: Task<Void, Never>?
@@ -118,7 +111,6 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
         )
 
         viewModel.load(
-            asset: asset,
             fullCGImage: cgImage,
             logicalSize: logicalSize
         )
@@ -126,7 +118,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
         let windowSize = fittedWindowSize(logicalImageSize: logicalSize)
         let panel = makePanelIfNeeded(initialSize: windowSize)
         panel.setFrame(centeredFrame(size: windowSize), display: true)
-        syncTrafficLightAlignment(for: panel)
+        panel.subtitle = "\(asset.pixelWidth) × \(asset.pixelHeight)"
         panel.alphaValue = 0
 
         NSApp.activate(ignoringOtherApps: true)
@@ -276,8 +268,6 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
             defer: false
         )
         panel.title = "智能模糊"
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
         panel.isReleasedWhenClosed = false
         panel.level = .floating
         panel.isFloatingPanel = true
@@ -302,28 +292,11 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
             return false
         }
 
-        // Let the canvas span edge-to-edge on the native window surface so the floating
-        // macOS 26 Liquid Glass toolbars refract the canvas cleanly without glass-on-glass.
         panel.contentView = hostingView
-        syncTrafficLightAlignment(for: panel)
+        editorToolbar.install(on: panel)
 
         self.panel = panel
         return panel
-    }
-
-    private func syncTrafficLightAlignment(for panel: NSPanel) {
-        panel.layoutIfNeeded()
-        if let zoomButton = panel.standardWindowButton(.zoomButton) {
-            let rectInWindow = zoomButton.convert(zoomButton.bounds, to: nil)
-            let centerFromTop = panel.frame.height - rectInWindow.midY
-            let trailingX = rectInWindow.maxX
-            if centerFromTop > 6 && centerFromTop < 48 {
-                viewModel.trafficLightCenterY = centerFromTop
-            }
-            if trailingX > 40 && trailingX < 120 {
-                viewModel.trafficLightTrailingX = trailingX
-            }
-        }
     }
 
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
@@ -445,10 +418,7 @@ final class BlurEditorViewModel: ObservableObject {
     @Published var smartTargets: [SmartRedactionTarget] = []
     @Published var originalPreviewImage: NSImage?
     @Published var renderedPreviewImage: NSImage?
-    @Published var dimensionText: String = ""
     @Published var justCopied: Bool = false
-    @Published var trafficLightCenterY: CGFloat = 15
-    @Published var trafficLightTrailingX: CGFloat = 68
 
     private var previewBaseCG: CGImage?
     private var logicalImageSize: CGSize = .zero
@@ -516,7 +486,7 @@ final class BlurEditorViewModel: ObservableObject {
         document.items.contains { $0.source == .smartFace }
     }
 
-    func load(asset: CaptureAsset, fullCGImage: CGImage, logicalSize: CGSize) {
+    func load(fullCGImage: CGImage, logicalSize: CGSize) {
         let saved = RedactionSettings.load()
         isSyncingSelectionUI = true
         styleKind = BlurStyleKind(style: saved.recentStyle)
@@ -538,7 +508,6 @@ final class BlurEditorViewModel: ObservableObject {
         document = RedactionDocument()
         smartTargets = []
         detectionError = nil
-        dimensionText = "\(asset.pixelWidth) × \(asset.pixelHeight)"
 
         let base = RedactionRenderer.shared.makePreviewBaseImage(from: fullCGImage, maxEdge: 1800)
         previewBaseCG = base
@@ -872,7 +841,6 @@ private struct BlurEditorRootView: View {
     @Namespace private var topGlassNamespace
     @Namespace private var smartGlassNamespace
     @Namespace private var bottomGlassNamespace
-    @Namespace private var swatchNamespace
 
     var body: some View {
         ZStack {
@@ -880,13 +848,8 @@ private struct BlurEditorRootView: View {
             canvasStage
                 .ignoresSafeArea()
 
-            // Floating Liquid Glass controls + subtle window drag region at top
             VStack(spacing: 0) {
-                ZStack(alignment: .top) {
-                    WindowDragHandleView()
-                        .frame(height: 44)
-                    topFloatingBars
-                }
+                recognitionBar
 
                 if viewModel.renderedPreviewImage == nil {
                     Text("遮蔽预览失败，已阻止导出。请撤销后重试。")
@@ -901,8 +864,6 @@ private struct BlurEditorRootView: View {
 
                 bottomFloatingDock
             }
-            .animation(.spring(response: 0.34, dampingFraction: 0.82), value: viewModel.tool)
-            .animation(.spring(response: 0.34, dampingFraction: 0.82), value: viewModel.styleKind)
             .animation(.spring(response: 0.34, dampingFraction: 0.82), value: viewModel.isDetecting)
             .animation(.spring(response: 0.24, dampingFraction: 0.86), value: viewModel.isComparingOriginal)
             .animation(.snappy(duration: 0.22), value: viewModel.justCopied)
@@ -914,233 +875,79 @@ private struct BlurEditorRootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ignoresSafeArea(.container, edges: .top)
     }
 
-    private var topFloatingBars: some View {
-        let headerRowHeight: CGFloat = 32
-        let topPadding: CGFloat = max(6, viewModel.trafficLightCenterY - headerRowHeight / 2)
-        let titleVerticalOffset = viewModel.trafficLightCenterY - (topPadding + headerRowHeight / 2)
-
-        return VStack(spacing: 8) {
-            // Row 1: Title, drawing tools, style and parameters
-            HStack(spacing: 10) {
-                // Clean native title & dimensions aligned pixel-level with the three traffic lights
-                HStack(spacing: 6) {
-                    Text("智能模糊")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    if !viewModel.dimensionText.isEmpty {
-                        Text(viewModel.dimensionText)
-                            .font(.system(size: 11.5, weight: .regular, design: .rounded))
-                            .monospacedDigit()
+    private var recognitionBar: some View {
+        LiquidGlassContainerBox(spacing: 8) {
+            HStack(spacing: 8) {
+                if viewModel.isDetecting {
+                    HStack(spacing: 7) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                            .symbolEffect(.pulse)
+                        Text("正在智能识别…")
+                            .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
-                }
-                .padding(.leading, max(62, viewModel.trafficLightTrailingX + 10 - 14))
-                .offset(y: titleVerticalOffset)
-                .allowsHitTesting(false)
-
-                Spacer(minLength: 4)
-
-                BlurEditorControls(tool: $viewModel.tool, style: Binding(
-                    get: { viewModel.styleKind },
-                    set: { viewModel.selectStyleKind($0) }
-                ))
-
-                LiquidGlassContainerBox(spacing: 8) {
-                    HStack(spacing: 8) {
-                        // Morphing Parameter Capsule: Intensity Slider <-> Solid Color Swatches
-                        Group {
-                            if viewModel.styleKind == .solid {
-                                solidSwatchPicker
-                            } else {
-                                HStack(spacing: 7) {
-                                    Image(systemName: "aqi.medium")
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                    Slider(
-                                        value: Binding(
-                                            get: { viewModel.intensity },
-                                            set: { viewModel.updateIntensity($0) }
-                                        ),
-                                        in: 0.05...1.0,
-                                        onEditingChanged: { viewModel.handleIntensityEditingChanged($0) }
-                                    )
-                                    .controlSize(.small)
-                                    .frame(width: 96)
-                                }
-                                .padding(.horizontal, 11)
-                                .frame(height: 30)
-                            }
+                    .padding(.horizontal, 11)
+                    .frame(height: 28)
+                    .modifier(LiquidGlassSurfaceModifier(
+                        tint: nil,
+                        interactive: false,
+                        glassID: "smartRecognition",
+                        namespace: smartGlassNamespace
+                    ))
+                } else if let error = viewModel.detectionError {
+                    Label("智能识别失败，请手动遮蔽", systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange).help(error)
+                } else {
+                    let detectedCount = viewModel.textLineTargets.count
+                        + viewModel.barcodeTargets.count
+                        + viewModel.faceTargets.count
+                    Button {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            viewModel.showSmartOverlays.toggle()
                         }
-                        .modifier(LiquidGlassSurfaceModifier(
-                            tint: nil,
-                            interactive: true,
-                            glassID: "paramControl",
-                            namespace: topGlassNamespace
-                        ))
-
-                        // Brush width capsule materializes smoothly when Brush tool is active
-                        if viewModel.tool == .brush {
-                            HStack(spacing: 6) {
-                                Image(systemName: "scribble.variable")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                Slider(
-                                    value: Binding(
-                                        get: { viewModel.brushWidth },
-                                        set: { viewModel.updateBrushWidth($0) }
-                                    ),
-                                    in: 0.008...0.08
-                                )
-                                .controlSize(.small)
-                                .frame(width: 72)
-                            }
-                            .padding(.horizontal, 11)
-                            .frame(height: 30)
-                            .modifier(LiquidGlassSurfaceModifier(
-                                tint: nil,
-                                interactive: true,
-                                glassID: "brushWidthControl",
-                                namespace: topGlassNamespace,
-                                materialize: true
-                            ))
-                        }
-                    }
-                }
-            }
-            .frame(height: headerRowHeight)
-
-            // Row 2: Unified Smart Recognition Glass Toggle + Subtle Hint
-            LiquidGlassContainerBox(spacing: 8) {
-                HStack(spacing: 8) {
-                    if viewModel.isDetecting {
-                        HStack(spacing: 7) {
-                            Image(systemName: "sparkles")
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: viewModel.showSmartOverlays ? "sparkles" : "eye.slash")
+                                .font(.system(size: 11, weight: .medium))
+                                .contentTransition(.symbolEffect(.replace))
+                            Text("智能识别")
                                 .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(Color.accentColor)
-                                .symbolEffect(.pulse)
-                            Text("正在智能识别…")
-                                .font(.system(size: 11.5, weight: .medium))
+                            Text("\(detectedCount)")
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .contentTransition(.numericText())
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(.horizontal, 11)
-                        .frame(height: 28)
-                        .modifier(LiquidGlassSurfaceModifier(
-                            tint: nil,
-                            interactive: false,
-                            glassID: "smartRecognition",
-                            namespace: smartGlassNamespace
-                        ))
-                    } else if let error = viewModel.detectionError {
-                        Label("智能识别失败，请手动遮蔽", systemImage: "exclamationmark.triangle")
-                            .font(.caption).foregroundStyle(.orange).help(error)
-                    } else {
-                        let detectedCount = viewModel.textLineTargets.count
-                            + viewModel.barcodeTargets.count
-                            + viewModel.faceTargets.count
-                        Button {
-                            withAnimation(.snappy(duration: 0.22)) {
-                                viewModel.showSmartOverlays.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: viewModel.showSmartOverlays ? "sparkles" : "eye.slash")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .contentTransition(.symbolEffect(.replace))
-                                Text("智能识别")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                Text("\(detectedCount)")
-                                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                                    .monospacedDigit()
-                                    .contentTransition(.numericText())
-                                    .foregroundStyle(.secondary)
-                            }
-                            .foregroundStyle(viewModel.showSmartOverlays ? .primary : .secondary)
-                        }
-                        .modifier(NativeGlassButtonModifier(
-                            tint: viewModel.showSmartOverlays ? Color.accentColor.opacity(0.28) : nil
-                        ))
-                        .help("显示或隐藏智能识别框（单击识别框直接遮蔽或取消）")
+                        .foregroundStyle(viewModel.showSmartOverlays ? .primary : .secondary)
                     }
-
-                    Spacer(minLength: 8)
-
-                    Text(hintText)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 10)
-                        .frame(height: 26)
-                        .modifier(LiquidGlassSurfaceModifier(
-                            tint: nil,
-                            interactive: false,
-                            glassID: "hintPill",
-                            namespace: smartGlassNamespace
-                        ))
+                    .modifier(NativeGlassButtonModifier(
+                        tint: viewModel.showSmartOverlays ? Color.accentColor.opacity(0.28) : nil
+                    ))
+                    .help("显示或隐藏智能识别框（单击识别框直接遮蔽或取消）")
                 }
+
+                Spacer(minLength: 8)
+
+                Text(hintText)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .modifier(LiquidGlassSurfaceModifier(
+                        tint: nil,
+                        interactive: false,
+                        glassID: "hintPill",
+                        namespace: smartGlassNamespace
+                    ))
             }
         }
         .padding(.horizontal, 14)
-        .padding(.top, topPadding)
-    }
-
-    private var solidSwatchPicker: some View {
-        HStack(spacing: 5) {
-            ForEach(SolidRedactionFill.allCases, id: \.self) { fill in
-                Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
-                        viewModel.selectSolidFill(fill)
-                    }
-                } label: {
-                    ZStack {
-                        swatchVisual(for: fill)
-                            .frame(width: 18, height: 18)
-                            .clipShape(Circle())
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.6)
-                            )
-
-                        if viewModel.solidFill == fill {
-                            Circle()
-                                .strokeBorder(Color.accentColor, lineWidth: 2)
-                                .frame(width: 23, height: 23)
-                                .matchedGeometryEffect(id: "activeSwatch", in: swatchNamespace)
-                        }
-                    }
-                    .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .help(fill.displayName)
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 30)
-    }
-
-    @ViewBuilder
-    private func swatchVisual(for fill: SolidRedactionFill) -> some View {
-        switch fill {
-        case .black:
-            Color(white: 0.10)
-        case .white:
-            Color.white
-        case .gray:
-            Color(white: 0.72)
-        case .autoBackground:
-            ZStack {
-                LinearGradient(
-                    colors: [.blue.opacity(0.75), .purple.opacity(0.75), .orange.opacity(0.75)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                Image(systemName: "eyedropper")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-        }
+        .padding(.top, 6)
     }
 
     private var compareOriginalPill: some View {
@@ -1329,64 +1136,6 @@ private struct BlurEditorRootView: View {
 
 // MARK: - Official Apple Liquid Glass Helpers (macOS 26+ with macOS 14-15 Material Fallback)
 
-struct BlurEditorControls: View {
-    @Binding var tool: BlurEditorTool
-    @Binding var style: BlurStyleKind
-
-    var body: some View {
-        LiquidGlassContainerBox(spacing: 0) {
-            HStack(spacing: 10) {
-                if #available(macOS 26.0, *) {
-                    toolPicker
-                        .padding(1)
-                        .glassEffect(.regular.interactive(), in: .capsule)
-                    styleMenu
-                        .menuStyle(.borderlessButton)
-                        .frame(width: 110, height: 30)
-                        .contentShape(Capsule())
-                        .glassEffect(.regular.interactive(), in: .capsule)
-                } else {
-                    toolPicker
-                    styleMenu
-                        .menuStyle(.button)
-                        .modifier(NativeGlassButtonModifier(tint: nil))
-                }
-            }
-        }
-        .controlSize(.large)
-        .fixedSize()
-    }
-
-    private var toolPicker: some View {
-        Picker("绘制工具", selection: $tool) {
-            ForEach(BlurEditorTool.allCases) { item in
-                Label(item.title, systemImage: item.systemImage).tag(item)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-    }
-
-    private var styleMenu: some View {
-        Menu {
-            Picker("遮蔽样式", selection: $style) {
-                ForEach(BlurStyleKind.allCases) { kind in
-                    Text(kind.title).tag(kind)
-                }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-        } label: {
-            Text(style.title).frame(minWidth: 56)
-        }
-        .menuIndicator(.visible)
-        .menuOrder(.fixed)
-        .accessibilityLabel("遮蔽样式")
-        .accessibilityValue(style.title)
-        .help("选择遮蔽样式")
-    }
-}
-
 private struct LiquidGlassContainerBox<Content: View>: View {
     let spacing: CGFloat
     @ViewBuilder let content: () -> Content
@@ -1511,19 +1260,6 @@ private struct GlassDockIconButton: View {
         .disabled(disabled)
         .onHover { hovered = $0 }
         .help(tooltip)
-    }
-}
-
-/// Invisible top drag strip allowing the user to move the window from empty titlebar space
-/// without interfering with canvas mouse dragging.
-private struct WindowDragHandleView: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        WindowDragNSView()
-    }
-    func updateNSView(_ nsView: NSView, context: Context) {}
-
-    private final class WindowDragNSView: NSView {
-        override var mouseDownCanMoveWindow: Bool { true }
     }
 }
 
@@ -2177,17 +1913,6 @@ private extension SensitiveCategory {
         case .apiKeyToken: return "API Key"
         case .passwordValue: return "密码/密钥"
         case .urlSensitiveParameter: return "URL 敏感参数"
-        }
-    }
-}
-
-private extension SolidRedactionFill {
-    var displayName: String {
-        switch self {
-        case .black: return "深黑遮蔽"
-        case .white: return "纯白遮蔽"
-        case .gray: return "浅灰遮蔽"
-        case .autoBackground: return "自动吸取背景色"
         }
     }
 }

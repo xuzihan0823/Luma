@@ -1,21 +1,52 @@
 import AppKit
-import SwiftUI
 import Testing
 @testable import ClipForgeApp
 
-@Test("All tools and redaction styles fit the editor header without shifting controls")
+@Test("Redaction toolbar follows the editor selection and locks during export")
 @MainActor func redactionMenuLayout() throws {
     _ = NSApplication.shared
-    let sizes = BlurEditorTool.allCases.flatMap { tool in
-        BlurStyleKind.allCases.map { style in
-            let controls = BlurEditorControls(tool: .constant(tool), style: .constant(style))
-            return NSHostingView(rootView: controls).fittingSize
+    let model = BlurEditorViewModel()
+    let controller = BlurEditorToolbar(viewModel: model)
+    let panel = NSPanel(
+        contentRect: NSRect(x: 0, y: 0, width: 840, height: 540),
+        styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+        backing: .buffered, defer: false
+    )
+    panel.title = "智能模糊"
+    panel.isReleasedWhenClosed = false
+    defer { panel.close() }
+    controller.install(on: panel)
+    panel.subtitle = "3840 × 2160"
+    panel.layoutIfNeeded()
+    let toolbar = try #require(panel.toolbar)
+    let group = try #require(toolbar.items.compactMap { $0 as? NSToolbarItemGroup }.first)
+    let popup = try #require(toolbar.items.compactMap { $0.view as? NSPopUpButton }.first)
+    let parameters = try #require(toolbar.items.last?.view)
+    let size = parameters.fittingSize
+    #expect(size.width > 0 && size.height > 0)
+    #expect(group.controlRepresentation == .expanded)
+    #expect(popup.itemTitles == BlurStyleKind.allCases.map(\.title))
+    #expect(group.subitems.count == BlurEditorTool.allCases.count)
+
+    for (index, tool) in BlurEditorTool.allCases.enumerated() {
+        model.tool = tool
+        #expect(group.selectedIndex == index)
+        for style in BlurStyleKind.allCases {
+            model.styleKind = style
+            panel.layoutIfNeeded()
+            #expect(popup.titleOfSelectedItem == style.title)
+            #expect(parameters.fittingSize == size)
+            #expect(toolbar.visibleItems?.count == toolbar.items.count)
         }
     }
-    let first = try #require(sizes.first)
-    #expect(first.width > 0 && first.height > 0)
-    #expect(first.height <= 32)
-    #expect(sizes.allSatisfy { $0 == first })
+    group.selectedIndex = 1
+    #expect(NSApp.sendAction(try #require(group.action), to: group.target, from: group))
+    #expect(model.tool == .rectangle)
+    model.isExporting = true
+    #expect(!group.isEnabled && !popup.isEnabled)
+    model.isExporting = false
+    #expect(group.isEnabled && popup.isEnabled)
+    withExtendedLifetime(controller) {}
 }
 
 @Test("Window positions are flipped once around the primary screen, including vertically stacked displays")
