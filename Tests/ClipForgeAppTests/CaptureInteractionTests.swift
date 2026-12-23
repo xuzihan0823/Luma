@@ -1,6 +1,35 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import ClipForgeApp
+
+@Test("Tool hints resize on one line and return to their original width")
+@MainActor func redactionHintLayout() {
+    struct Hint: View {
+        let tool: BlurEditorTool
+        @Namespace private var namespace
+
+        var body: some View {
+            BlurEditorToolHint(tool: tool, namespace: namespace)
+        }
+    }
+
+    _ = NSApplication.shared
+    let host = NSHostingView(rootView: Hint(tool: .smart))
+    let original = host.fittingSize
+    #expect(original.height == 26)
+    for tool in [BlurEditorTool.brush, .rectangle, .smart] {
+        host.rootView = Hint(tool: tool)
+        let size = host.fittingSize
+        #expect(size.height == original.height)
+        #expect(size.width > 0)
+        if tool == .smart {
+            #expect(size == original)
+        } else {
+            #expect(size.width < original.width)
+        }
+    }
+}
 
 @Test("Redaction toolbar expands only for the brush and locks during export")
 @MainActor func redactionMenuLayout() throws {

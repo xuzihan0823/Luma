@@ -932,18 +932,8 @@ private struct BlurEditorRootView: View {
 
                 Spacer(minLength: 8)
 
-                Text(hintText)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 10)
-                    .frame(height: 26)
-                    .modifier(LiquidGlassSurfaceModifier(
-                        tint: nil,
-                        interactive: false,
-                        glassID: "hintPill",
-                        namespace: smartGlassNamespace
-                    ))
+                BlurEditorToolHint(tool: viewModel.tool, namespace: smartGlassNamespace)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
         .padding(.horizontal, 14)
@@ -963,17 +953,6 @@ private struct BlurEditorRootView: View {
                 namespace: topGlassNamespace
             ))
             .allowsHitTesting(false)
-    }
-
-    private var hintText: String {
-        switch viewModel.tool {
-        case .smart:
-            return "单击文字/敏感项打码 · 空白拖拽画框 · 空格看原图"
-        case .rectangle:
-            return "拖拽框选 · 点选可移动/缩放 · ⌘Z 撤销"
-        case .brush:
-            return "按住涂抹任意区域 · ⌘Z 撤销"
-        }
     }
 
     private var canvasStage: some View {
@@ -1131,6 +1110,49 @@ private struct BlurEditorRootView: View {
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 12)
+    }
+}
+
+struct BlurEditorToolHint: View {
+    let tool: BlurEditorTool
+    let namespace: Namespace.ID
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        // Keep the glass alive while the old and new labels fade on either side of the resize.
+        ZStack(alignment: .trailing) {
+            Text(hintText)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+                .id(tool)
+                .transition(reduceMotion ? .identity : .asymmetric(
+                    insertion: .opacity.animation(.easeInOut(duration: 0.10).delay(0.14)),
+                    removal: .opacity.animation(.easeOut(duration: 0.08))
+                ))
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+        .clipped()
+        .modifier(LiquidGlassSurfaceModifier(
+            tint: nil,
+            interactive: false,
+            glassID: "hintPill",
+            namespace: namespace
+        ))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16).delay(0.03), value: tool)
+    }
+
+    private var hintText: String {
+        switch tool {
+        case .smart:
+            return "单击文字/敏感项打码 · 空白拖拽画框 · 空格看原图"
+        case .rectangle:
+            return "拖拽框选 · 点选可移动/缩放 · ⌘Z 撤销"
+        case .brush:
+            return "按住涂抹任意区域 · ⌘Z 撤销"
+        }
     }
 }
 
