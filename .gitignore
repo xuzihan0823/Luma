@@ -8,3 +8,5 @@ ClipForge.app.zip
 *.dSYM.zip
 build/
 .memory/
+/AGENT.MD
+/agent.md
