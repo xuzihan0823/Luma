@@ -1334,36 +1334,56 @@ struct BlurEditorControls: View {
     @Binding var style: BlurStyleKind
 
     var body: some View {
-        HStack(spacing: 10) {
-            Picker("绘制工具", selection: $tool) {
-                ForEach(BlurEditorTool.allCases) { item in
-                    Label(item.title, systemImage: item.systemImage).tag(item)
+        LiquidGlassContainerBox(spacing: 0) {
+            HStack(spacing: 10) {
+                if #available(macOS 26.0, *) {
+                    toolPicker
+                        .padding(1)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                    styleMenu
+                        .menuStyle(.borderlessButton)
+                        .frame(width: 110, height: 30)
+                        .contentShape(Capsule())
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                } else {
+                    toolPicker
+                    styleMenu
+                        .menuStyle(.button)
+                        .modifier(NativeGlassButtonModifier(tint: nil))
                 }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-
-            Menu {
-                Picker("遮蔽样式", selection: $style) {
-                    ForEach(BlurStyleKind.allCases) { kind in
-                        Text(kind.title).tag(kind)
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            } label: {
-                Text(style.title).frame(minWidth: 56)
-            }
-            .menuStyle(.button)
-            .menuIndicator(.visible)
-            .menuOrder(.fixed)
-            .modifier(NativeGlassButtonModifier(tint: nil))
-            .accessibilityLabel("遮蔽样式")
-            .accessibilityValue(style.title)
-            .help("选择遮蔽样式")
         }
         .controlSize(.large)
         .fixedSize()
+    }
+
+    private var toolPicker: some View {
+        Picker("绘制工具", selection: $tool) {
+            ForEach(BlurEditorTool.allCases) { item in
+                Label(item.title, systemImage: item.systemImage).tag(item)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+    }
+
+    private var styleMenu: some View {
+        Menu {
+            Picker("遮蔽样式", selection: $style) {
+                ForEach(BlurStyleKind.allCases) { kind in
+                    Text(kind.title).tag(kind)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Text(style.title).frame(minWidth: 56)
+        }
+        .menuIndicator(.visible)
+        .menuOrder(.fixed)
+        .accessibilityLabel("遮蔽样式")
+        .accessibilityValue(style.title)
+        .help("选择遮蔽样式")
     }
 }
 

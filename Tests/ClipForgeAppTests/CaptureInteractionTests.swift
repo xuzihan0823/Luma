@@ -3,15 +3,18 @@ import SwiftUI
 import Testing
 @testable import ClipForgeApp
 
-@Test("Changing the redaction style keeps the drawing toolbar in place")
+@Test("All tools and redaction styles fit the editor header without shifting controls")
 @MainActor func redactionMenuLayout() throws {
     _ = NSApplication.shared
-    let sizes = BlurStyleKind.allCases.map { style in
-        let controls = BlurEditorControls(tool: .constant(.brush), style: .constant(style))
-        return NSHostingView(rootView: controls).fittingSize
+    let sizes = BlurEditorTool.allCases.flatMap { tool in
+        BlurStyleKind.allCases.map { style in
+            let controls = BlurEditorControls(tool: .constant(tool), style: .constant(style))
+            return NSHostingView(rootView: controls).fittingSize
+        }
     }
     let first = try #require(sizes.first)
     #expect(first.width > 0 && first.height > 0)
+    #expect(first.height <= 32)
     #expect(sizes.allSatisfy { $0 == first })
 }
 
