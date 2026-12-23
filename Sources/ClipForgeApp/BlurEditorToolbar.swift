@@ -37,7 +37,25 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         style.autovalidates = false
 
         parameters.label = "遮蔽参数"
-        parameters.view = NSHostingView(rootView: BlurEditorParameters(viewModel: viewModel))
+        let host = NSHostingView(rootView: BlurEditorParameters(viewModel: viewModel))
+        host.sizingOptions = []
+        let width = host.widthAnchor.constraint(equalToConstant: 160)
+        NSLayoutConstraint.activate([width, host.heightAnchor.constraint(equalToConstant: 36)])
+        parameters.view = host
+
+        // Animate the toolbar item's actual width so AppKit resizes its glass along with the controls.
+        viewModel.$tool.map { $0 == .brush }.removeDuplicates().sink { [weak host] brush in
+            let target: CGFloat = brush ? 274 : 160
+            guard host?.window?.isVisible == true, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+                width.constant = target
+                return
+            }
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.24
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                width.animator().constant = target
+            }
+        }.store(in: &subscriptions)
 
         // Selection changes on the canvas and loading another image also update the toolbar.
         viewModel.$tool.sink { [weak self] tool in
@@ -91,7 +109,7 @@ private struct BlurEditorParameters: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 4) {
             ZStack {
                 if viewModel.styleKind == .solid {
                     Picker("填充颜色", selection: Binding(
@@ -120,7 +138,7 @@ private struct BlurEditorParameters: View {
                     .transition(parameterTransition)
                 }
             }
-            .frame(maxWidth: .infinity)
+            .frame(width: 160)
 
             if viewModel.tool == .brush {
                 HStack(spacing: 6) {
@@ -134,14 +152,14 @@ private struct BlurEditorParameters: View {
                 .padding(.trailing, 8)
                 .help("画笔粗细")
                 .frame(width: 110)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+                .transition(.opacity)
             }
         }
-        // Keep the tool under the pointer while the two controls share the available space.
-        .frame(width: 274, height: 36)
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .clipped()
         .disabled(viewModel.isExporting)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: viewModel.tool == .brush)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: viewModel.tool == .brush)
         .animation(reduceMotion ? .easeOut(duration: 0.1) : .easeInOut(duration: 0.18), value: viewModel.styleKind == .solid)
     }
 

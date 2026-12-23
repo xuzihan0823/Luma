@@ -2,7 +2,7 @@ import AppKit
 import Testing
 @testable import ClipForgeApp
 
-@Test("Redaction toolbar follows the editor selection and locks during export")
+@Test("Redaction toolbar expands only for the brush and locks during export")
 @MainActor func redactionMenuLayout() throws {
     _ = NSApplication.shared
     let model = BlurEditorViewModel()
@@ -22,8 +22,6 @@ import Testing
     let group = try #require(toolbar.items.compactMap { $0 as? NSToolbarItemGroup }.first)
     let popup = try #require(toolbar.items.compactMap { $0.view as? NSPopUpButton }.first)
     let parameters = try #require(toolbar.items.last?.view)
-    let size = parameters.fittingSize
-    #expect(size.width > 0 && size.height > 0)
     #expect(group.controlRepresentation == .expanded)
     #expect(popup.itemTitles == BlurStyleKind.allCases.map(\.title))
     #expect(group.subitems.count == BlurEditorTool.allCases.count)
@@ -35,13 +33,15 @@ import Testing
             model.styleKind = style
             panel.layoutIfNeeded()
             #expect(popup.titleOfSelectedItem == style.title)
-            #expect(parameters.fittingSize == size)
+            #expect(parameters.fittingSize == NSSize(width: tool == .brush ? 274 : 160, height: 36))
             #expect(toolbar.visibleItems?.count == toolbar.items.count)
         }
     }
     group.selectedIndex = 1
     #expect(NSApp.sendAction(try #require(group.action), to: group.target, from: group))
     #expect(model.tool == .rectangle)
+    panel.layoutIfNeeded()
+    #expect(parameters.fittingSize.width == 160)
     model.isExporting = true
     #expect(!group.isEnabled && !popup.isEnabled)
     model.isExporting = false
