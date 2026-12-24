@@ -228,6 +228,7 @@ final class SpotlightGuide: NSObject {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
                 let consumed = MainActor.assumeIsolated {
                     if event.type == .keyDown, event.keyCode == 53 {
+                        if (event.window as? GlassPanelWindow)?.handleKeyEvent?(event) == true { return true }
                         skip()
                         return true
                     }

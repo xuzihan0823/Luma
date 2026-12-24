@@ -8,58 +8,6 @@ enum GlobalHotKeyCommand: UInt32, CaseIterable {
     case longCapture = 4
 }
 
-enum HotKeyOption: String, CaseIterable, Codable {
-    case commandShift2
-    case commandShift3
-    case commandShift4
-    case commandShift5
-    case commandOption2
-    case commandOption3
-    case commandOption4
-    case commandOption5
-    case commandControl2
-    case commandControl3
-    case commandControl4
-    case commandControl5
-
-    var keyCode: UInt32 {
-        switch self {
-        case .commandShift2, .commandOption2, .commandControl2: return 19
-        case .commandShift3, .commandOption3, .commandControl3: return 20
-        case .commandShift4, .commandOption4, .commandControl4: return 21
-        case .commandShift5, .commandOption5, .commandControl5: return 23
-        }
-    }
-
-    var modifiers: UInt32 {
-        switch self {
-        case .commandShift2, .commandShift3, .commandShift4, .commandShift5:
-            return UInt32(cmdKey | shiftKey)
-        case .commandOption2, .commandOption3, .commandOption4, .commandOption5:
-            return UInt32(cmdKey | optionKey)
-        case .commandControl2, .commandControl3, .commandControl4, .commandControl5:
-            return UInt32(cmdKey | controlKey)
-        }
-    }
-
-    var displayName: String {
-        switch self {
-        case .commandShift2: return "⌘ ⇧ 2"
-        case .commandShift3: return "⌘ ⇧ 3"
-        case .commandShift4: return "⌘ ⇧ 4"
-        case .commandShift5: return "⌘ ⇧ 5"
-        case .commandOption2: return "⌘ ⌥ 2"
-        case .commandOption3: return "⌘ ⌥ 3"
-        case .commandOption4: return "⌘ ⌥ 4"
-        case .commandOption5: return "⌘ ⌥ 5"
-        case .commandControl2: return "⌘ ⌃ 2"
-        case .commandControl3: return "⌘ ⌃ 3"
-        case .commandControl4: return "⌘ ⌃ 4"
-        case .commandControl5: return "⌘ ⌃ 5"
-        }
-    }
-}
-
 struct HotKeyPreferences: Codable, Equatable, Sendable {
     var region: HotKeyOption = .commandControl2
     var display: HotKeyOption = .commandControl3
@@ -69,8 +17,8 @@ struct HotKeyPreferences: Codable, Equatable, Sendable {
     static let defaults = HotKeyPreferences()
     private static let userDefaultsKey = "ClipForge.hotKeyPreferences"
 
-    static func load() -> HotKeyPreferences {
-        guard let data = UserDefaults.standard.data(forKey: userDefaultsKey),
+    static func load(from defaults: UserDefaults = .standard) -> HotKeyPreferences {
+        guard let data = defaults.data(forKey: userDefaultsKey),
               let preferences = try? JSONDecoder().decode(HotKeyPreferences.self, from: data) else {
             return .defaults
         }
@@ -78,9 +26,9 @@ struct HotKeyPreferences: Codable, Equatable, Sendable {
     }
 
     @discardableResult
-    func save() -> Bool {
+    func save(to defaults: UserDefaults = .standard) -> Bool {
         guard let data = try? JSONEncoder().encode(self) else { return false }
-        UserDefaults.standard.set(data, forKey: Self.userDefaultsKey)
+        defaults.set(data, forKey: Self.userDefaultsKey)
         return true
     }
 
@@ -110,6 +58,8 @@ struct HotKeyPreferences: Codable, Equatable, Sendable {
 @MainActor
 final class GlobalHotKeyManager {
     var onCommand: ((GlobalHotKeyCommand) -> Void)?
+    var onRecordedHotKey: ((HotKeyOption) -> Void)?
+    private var recordedKeyDown: UInt32?
     var onRegistrationFailure: ((GlobalHotKeyCommand) -> Void)?
 
     typealias Register = (HotKeyOption, EventHotKeyID) -> (() -> Void)?
@@ -137,6 +87,8 @@ final class GlobalHotKeyManager {
         unregister.values.forEach { $0() }
         unregister.removeAll()
         commands.removeAll()
+        recordedKeyDown = nil
+        onRecordedHotKey = nil
         if let eventHandler {
             RemoveEventHandler(eventHandler)
             self.eventHandler = nil
@@ -188,17 +140,32 @@ final class GlobalHotKeyManager {
         for (option, release) in unregister where pending[option] == nil { release() }
         unregister = pending
         commands = bindings
+        if let recordedKeyDown, bindings[recordedKeyDown] == nil { self.recordedKeyDown = nil }
         self.preferences = preferences
         unavailable = failed
         onAvailabilityChanged?()
         return failed.isEmpty
     }
 
+    // Registered shortcuts arrive through Carbon instead of the settings window.
+    func handleHotKey(id: UInt32, pressed: Bool) {
+        guard pressed else {
+            if recordedKeyDown == id { recordedKeyDown = nil }
+            return
+        }
+        guard recordedKeyDown != id, let command = commands[id] else { return }
+        if let onRecordedHotKey {
+            recordedKeyDown = id
+            onRecordedHotKey(preferences.option(for: command))
+        } else {
+            onCommand?(command)
+        }
+    }
+
     private func installEventHandler() {
-        var eventType = EventTypeSpec(
-            eventClass: OSType(kEventClassKeyboard),
-            eventKind: UInt32(kEventHotKeyPressed)
-        )
+        var eventTypes = [kEventHotKeyPressed, kEventHotKeyReleased].map {
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
+        }
         let userData = Unmanaged.passUnretained(self).toOpaque()
         let status = InstallEventHandler(
             GetApplicationEventTarget(),
@@ -217,14 +184,12 @@ final class GlobalHotKeyManager {
                 )
                 guard status == noErr, hotKeyID.signature == manager.signature else { return noErr }
                 let id = hotKeyID.id
-                Task { @MainActor in
-                    guard let command = manager.commands[id] else { return }
-                    manager.onCommand?(command)
-                }
+                let pressed = GetEventKind(event) == kEventHotKeyPressed
+                MainActor.assumeIsolated { manager.handleHotKey(id: id, pressed: pressed) }
                 return noErr
             },
-            1,
-            &eventType,
+            eventTypes.count,
+            &eventTypes,
             userData,
             &eventHandler
         )

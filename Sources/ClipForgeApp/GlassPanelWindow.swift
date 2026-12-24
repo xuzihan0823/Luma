@@ -24,7 +24,15 @@ final class GlassPanelWindow: NSWindow {
         center()
     }
 
+    var handleKeyEvent: ((NSEvent) -> Bool)?
+
+    override func sendEvent(_ event: NSEvent) {
+        if (event.type == .keyDown || event.type == .flagsChanged), handleKeyEvent?(event) == true { return }
+        super.sendEvent(event)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleKeyEvent?(event) == true { return true }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if flags == .command, (event.charactersIgnoringModifiers?.lowercased() == "w" || event.keyCode == 13) {
             performClose(nil)

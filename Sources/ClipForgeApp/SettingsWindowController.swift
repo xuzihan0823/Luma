@@ -47,6 +47,7 @@ final class SettingsViewModel: ObservableObject {
     var onGuidedTranslationSaved: (() -> Void)?
     @Published var selectedTab: SettingsTab = .general {
         didSet {
+            if selectedTab != .hotKeys { cancelHotKeyRecording() }
             if selectedTab != .translation {
                 onGuidedTranslationSaved = nil
                 cancelTranslationWork()
@@ -59,10 +60,10 @@ final class SettingsViewModel: ObservableObject {
     @Published var generalStatus: SettingsFeedback?
 
     // HotKeys
-    @Published var regionHotKey = HotKeyPreferences.defaults.region
-    @Published var displayHotKey = HotKeyPreferences.defaults.display
-    @Published var windowHotKey = HotKeyPreferences.defaults.window
-    @Published var longCaptureHotKey = HotKeyPreferences.defaults.longCapture
+    @Published private(set) var currentHotKeys = HotKeyPreferences.defaults
+    @Published private(set) var recordingCommand: GlobalHotKeyCommand?
+    @Published private(set) var recordingHint = ""
+    private var recordedKeyCode: UInt16?
     @Published var hotKeyStatus: SettingsFeedback?
 
     // Translation
@@ -145,11 +146,9 @@ final class SettingsViewModel: ObservableObject {
         defaultSaveDirectoryPath = general.defaultSaveDirectoryPath
         generalStatus = nil
 
+        cancelHotKeyRecording()
         let hotKeys = hotKeyManager.preferences
-        regionHotKey = hotKeys.region
-        displayHotKey = hotKeys.display
-        windowHotKey = hotKeys.window
-        longCaptureHotKey = hotKeys.longCapture
+        currentHotKeys = hotKeys
         let conflicts = hotKeyManager.unavailable.map { hotKeys.option(for: $0).displayName }
         hotKeyStatus = conflicts.isEmpty ? nil : SettingsFeedback(
             message: "快捷键不可用，请更换组合：\(conflicts.joined(separator: "、"))", isError: true
@@ -219,16 +218,57 @@ final class SettingsViewModel: ObservableObject {
 
     // MARK: - HotKeys
 
-    var currentHotKeys: HotKeyPreferences {
-        HotKeyPreferences(
-            region: regionHotKey,
-            display: displayHotKey,
-            window: windowHotKey,
-            longCapture: longCaptureHotKey
-        )
+    func beginHotKeyRecording(_ command: GlobalHotKeyCommand) {
+        guard selectedTab == .hotKeys else { return }
+        recordingCommand = command
+        recordingHint = "请按组合键…"
+        hotKeyManager.onRecordedHotKey = { [weak self] option in
+            self?.setHotKey(option, for: command)
+        }
     }
 
-    func saveHotKeys() {
+    func cancelHotKeyRecording() {
+        guard recordingCommand != nil else { return }
+        recordingCommand = nil
+        hotKeyManager.onRecordedHotKey = nil
+    }
+
+    func handleRecordingEvent(_ event: NSEvent) -> Bool {
+        if event.type == .keyDown {
+            // A held key can repeat after the first press has finished recording.
+            if event.isARepeat { return recordingCommand != nil || recordedKeyCode == event.keyCode }
+            recordedKeyCode = recordingCommand == nil ? nil : event.keyCode
+        }
+        guard let command = recordingCommand else { return false }
+        if event.type == .flagsChanged {
+            let modifiers = HotKeyOption.modifierPreview(event.modifierFlags)
+            recordingHint = modifiers.isEmpty ? "请按组合键…" : modifiers + " …"
+            return true
+        }
+        guard event.type == .keyDown else { return false }
+        if event.keyCode == 53 {
+            cancelHotKeyRecording()
+        } else if let option = HotKeyOption(keyCode: event.keyCode, flags: event.modifierFlags) {
+            setHotKey(option, for: command)
+        } else {
+            recordingHint = "请用 ⌘、⌥ 或 ⌃ 搭配其他键"
+        }
+        return true
+    }
+
+    func setHotKey(_ option: HotKeyOption, for command: GlobalHotKeyCommand) {
+        cancelHotKeyRecording()
+        currentHotKeys.set(option, for: command)
+        if currentHotKeys.hasDuplicates {
+            hotKeyStatus = SettingsFeedback(message: "组合键重复，请调整后再保存。", isError: true)
+        } else {
+            hotKeyStatus = currentHotKeys == hotKeyManager.preferences ? nil :
+                SettingsFeedback(message: "已修改，保存后生效。", isError: false)
+        }
+    }
+
+    func saveHotKeys(to defaults: UserDefaults = .standard) {
+        cancelHotKeyRecording()
         let preferences = currentHotKeys
         guard !preferences.hasDuplicates else {
             hotKeyStatus = SettingsFeedback(message: "每个功能必须使用不同的快捷键。", isError: true)
@@ -238,7 +278,7 @@ final class SettingsViewModel: ObservableObject {
             hotKeyStatus = SettingsFeedback(message: "快捷键注册失败，可能与系统或其他应用冲突，原配置已保留。", isError: true)
             return
         }
-        guard preferences.save() else {
+        guard preferences.save(to: defaults) else {
             hotKeyStatus = SettingsFeedback(message: "快捷键已生效，但写入配置失败。", isError: true)
             return
         }
@@ -246,11 +286,7 @@ final class SettingsViewModel: ObservableObject {
     }
 
     func resetHotKeysToDefaults() {
-        let defaults = HotKeyPreferences.defaults
-        regionHotKey = defaults.region
-        displayHotKey = defaults.display
-        windowHotKey = defaults.window
-        longCaptureHotKey = defaults.longCapture
+        currentHotKeys = .defaults
         saveHotKeys()
     }
 
@@ -558,7 +594,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         return window
     }
 
+    func windowDidResignKey(_ notification: Notification) {
+        viewModel.cancelHotKeyRecording()
+    }
+
     func windowWillClose(_ notification: Notification) {
+        viewModel.cancelHotKeyRecording()
         viewModel.cancelTranslationWork()
         viewModel.guide.dismiss()
         viewModel.onGuidedTranslationSaved = nil
@@ -573,6 +614,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             title: "Luma 设置", initialSize: CGSize(width: 580, height: 520),
             rootView: SettingsRootView(viewModel: viewModel)
         )
+        window.handleKeyEvent = { [weak viewModel] event in
+            viewModel?.handleRecordingEvent(event) ?? false
+        }
         window.delegate = self
         self.window = window
         return window
