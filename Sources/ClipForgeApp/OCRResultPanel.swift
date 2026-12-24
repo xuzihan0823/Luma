@@ -1,4 +1,5 @@
 import AppKit
+import ClipForgeCore
 
 @MainActor
 final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDelegate {
@@ -57,7 +58,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
     func show(lines: [OCRLine]) {
         let panel = makePanelIfNeeded()
         isRecognizing = false
-        originalText = lines.map(\.text).joined(separator: "\n")
+        originalText = OCRTextLayout.reconstruct(from: lines)
         statusMessage = "可直接编辑"
 
         ocrProgressIndicator?.stopAnimation(nil)

@@ -1,14 +1,9 @@
+import ClipForgeCore
 import CoreGraphics
 import Foundation
 import ImageIO
 import os
 @preconcurrency import Vision
-
-struct OCRLine: Sendable, Equatable {
-    let text: String
-    let normalizedBounds: CGRect
-    let confidence: Float
-}
 
 enum OCRServiceError: LocalizedError, Equatable {
     case missingFile

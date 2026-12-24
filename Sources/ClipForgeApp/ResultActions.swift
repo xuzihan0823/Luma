@@ -111,7 +111,7 @@ final class ResultActions {
                 guard requestID == ocrRequestID else { return }
                 inFlightOCRAssetID = nil
                 ocrTask = nil
-                let text = lines.map(\.text).joined(separator: "\n")
+                let text = OCRTextLayout.reconstruct(from: lines)
                 guard text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
                     ocrResultPanel.showRecognitionMessage("没有识别到文字，请尝试更清晰或更大的截图。", isError: false)
                     return
@@ -153,7 +153,7 @@ final class ResultActions {
                 guard requestID == translationPreparationRequestID else { return }
                 inFlightTranslationAssetID = nil
                 translationPreparationTask = nil
-                let text = lines.map(\.text).joined(separator: "\n")
+                let text = OCRTextLayout.reconstruct(from: lines)
                 guard text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
                     translationResultPanel.showPreparationMessage("没有识别到可翻译的文字，请尝试更清晰或更大的截图。", isError: false)
                     return

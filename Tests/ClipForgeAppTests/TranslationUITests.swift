@@ -335,11 +335,20 @@ struct TranslationUITests {
         #expect(translationPanel.translationTask == nil)
 
         await ocr.finish(with: [
-            OCRLine(text: "Translate me", normalizedBounds: .zero, confidence: 0.99)
+            OCRLine(
+                text: "Translate wrapped text cleanly",
+                normalizedBounds: CGRect(x: 0.08, y: 0.80, width: 0.80, height: 0.03),
+                confidence: 0.99
+            ),
+            OCRLine(
+                text: "into a single sentence.",
+                normalizedBounds: CGRect(x: 0.08, y: 0.76, width: 0.42, height: 0.03),
+                confidence: 0.99
+            )
         ])
         await actions.translationPreparationTask?.value
         #expect(!translationPanel.isPreparingSource)
-        #expect(translationPanel.sourceText == "Translate me")
+        #expect(translationPanel.sourceText == "Translate wrapped text cleanly into a single sentence.")
         #expect(ocrPanel.originalText.isEmpty)
 
         // Dedicated translate entry automatically starts translation after preparation finishes.
