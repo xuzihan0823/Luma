@@ -199,7 +199,7 @@ struct TranslationUITests {
         #expect(wideLong?.height == 5000)
     }
 
-    @Test func ocrShowsLoadingImmediatelyDeduplicatesClicksAndHandsOffToTranslation() async throws {
+    @Test func ocrDeduplicatesClicksAndKeepsEditsLocal() async throws {
         let suite = "Luma.OCRFlow.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -228,7 +228,6 @@ struct TranslationUITests {
         let ocr = ControlledOCR()
         var ocrStarts = ocr.started.stream.makeAsyncIterator()
         let translation = DelayedTranslation()
-        var translationStarts = translation.started.stream.makeAsyncIterator()
 
         let ocrPanel = OCRResultPanelController()
         let translationPanel = TranslationResultPanelController(translationService: translation, translationDefaults: defaults)
@@ -254,8 +253,6 @@ struct TranslationUITests {
         actions.recognizeText(asset: asset)
         #expect(await ocr.calls == 1)
 
-        // Sending to translation must not fire while OCR is still recognizing.
-        ocrPanel.sendToTranslation()
         #expect(translationPanel.translationTask == nil)
 
         await ocr.finish(with: [
@@ -266,16 +263,13 @@ struct TranslationUITests {
         #expect(ocrPanel.originalText == "Hello OCR")
         #expect(translationPanel.translationTask == nil)
 
-        // Editing extracted text and explicitly handing off starts translation in the dedicated panel.
         ocrPanel.setOriginalTextForTesting("Hello Edited OCR")
         #expect(ocrPanel.originalText == "Hello Edited OCR")
-
-        ocrPanel.sendToTranslation()
-        #expect(translationPanel.sourceText == "Hello Edited OCR")
-        _ = await translationStarts.next()
-        await translation.finish()
-        await translationPanel.translationTask?.value
-        #expect(translationPanel.translatedText == "previous")
+        #expect(translationPanel.sourceText.isEmpty)
+        #expect(translationPanel.translationTask == nil)
+        #expect(actions.activeTextAssets == [asset.id])
+        ocrPanel.panel?.close()
+        #expect(actions.activeTextAssets.isEmpty)
     }
 
     @Test func translateImageRunsIndependentlyFromOCRAndAutoTranslates() async throws {

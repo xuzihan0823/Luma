@@ -16,29 +16,20 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
     private var originalStatusLabel: NSTextField?
     private var ocrProgressIndicator: NSProgressIndicator?
     private var copyOriginalButton: NSButton?
-    private var translateTextButton: NSButton?
     private let pasteboard: NSPasteboard
-    private var onTranslateText: ((String) -> Void)?
     private var onClose: (() -> Void)?
 
     init(
         pasteboard: NSPasteboard = .general,
-        onTranslateText: ((String) -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
         self.pasteboard = pasteboard
-        self.onTranslateText = onTranslateText
         self.onClose = onClose
         super.init()
     }
 
     func setOnClose(_ handler: (() -> Void)?) {
         onClose = handler
-    }
-
-    func setOnTranslateText(_ handler: ((String) -> Void)?) {
-        onTranslateText = handler
-        updateActionAvailability()
     }
 
     func showLoading() {
@@ -148,13 +139,6 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         pasteboard.setString(text, forType: .string)
     }
 
-    @objc func sendToTranslation() {
-        guard !isRecognizing else { return }
-        let text = currentOriginalText()
-        guard text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { return }
-        onTranslateText?(text)
-    }
-
     func setOriginalTextForTesting(_ text: String) {
         let _ = makePanelIfNeeded()
         isRecognizing = false
@@ -172,10 +156,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
 
     private func updateActionAvailability() {
         let hasText = originalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        let enabled = !isRecognizing && hasText
-        copyOriginalButton?.isEnabled = enabled
-        translateTextButton?.isHidden = onTranslateText == nil
-        translateTextButton?.isEnabled = enabled
+        copyOriginalButton?.isEnabled = !isRecognizing && hasText
     }
 
     private func present(_ panel: NSPanel) {
@@ -208,7 +189,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         root.autoresizingMask = [.width, .height]
         let stack = NSStackView()
         stack.orientation = .vertical
-        stack.alignment = .leading
+        stack.alignment = .trailing
         stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(stack)
@@ -277,36 +258,30 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         editor.contentViewMargins = NSSize(width: 4, height: 5)
         editor.contentView = textScroll
 
-        let translateButton = NSButton(title: "翻译此文本…", target: self, action: #selector(sendToTranslation))
-        configureButton(translateButton, symbol: "globe", prominent: false)
-        translateButton.isHidden = onTranslateText == nil
-
         let copyButton = NSButton(title: "复制全文", target: self, action: #selector(copyOriginal))
-        configureButton(copyButton, symbol: "doc.on.doc", prominent: true)
+        copyButton.controlSize = .large
+        copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+        copyButton.imagePosition = .imageLeading
+        copyButton.isEnabled = false
+        if #available(macOS 26, *) {
+            copyButton.bezelStyle = .glass
+            copyButton.bezelColor = .controlAccentColor
+            copyButton.tintProminence = .primary
+        } else {
+            copyButton.bezelStyle = .rounded
+        }
         copyButton.keyEquivalent = "\r"
         copyButton.keyEquivalentModifierMask = [.command]
         copyButton.toolTip = "复制全文 (⌘↩)"
 
-        let bottomSpacer = NSView()
-        bottomSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let buttonStack = NSStackView(views: [
-            translateButton,
-            bottomSpacer,
-            copyButton
-        ])
-        buttonStack.orientation = .horizontal
-        buttonStack.alignment = .centerY
-        buttonStack.spacing = 8
-        guide.attach(.actions, to: buttonStack)
+        guide.attach(.actions, to: copyButton)
 
         stack.addArrangedSubview(header)
         stack.addArrangedSubview(editor)
-        stack.addArrangedSubview(buttonStack)
+        stack.addArrangedSubview(copyButton)
 
         header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         editor.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        buttonStack.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         editor.heightAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
 
         panel.installGlassContent(root)
@@ -316,25 +291,8 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         self.originalStatusLabel = statusLabel
         self.ocrProgressIndicator = progressIndicator
         self.copyOriginalButton = copyButton
-        self.translateTextButton = translateButton
         self.panel = panel
         return panel
-    }
-
-    private func configureButton(_ button: NSButton, symbol: String, prominent: Bool) {
-        button.controlSize = .large
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        button.imagePosition = .imageLeading
-        button.isEnabled = false
-        if #available(macOS 26, *) {
-            button.bezelStyle = .glass
-            if prominent {
-                button.bezelColor = .controlAccentColor
-                button.tintProminence = .primary
-            }
-        } else {
-            button.bezelStyle = .rounded
-        }
     }
 
     private func makeScrollableTextView(editable: Bool) -> (NSScrollView, NSTextView) {

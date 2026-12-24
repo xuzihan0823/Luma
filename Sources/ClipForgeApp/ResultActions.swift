@@ -38,10 +38,9 @@ final class ResultActions {
     let translationResultPanel: TranslationResultPanelController
     private(set) var ocrTask: Task<Void, Never>?
     private var ocrRequestID = UUID()
-    private var inFlightOCRAssetID: UUID?
-    private var ocrImage: (id: UUID, url: URL, layout: OCRTextLayout.Output)?
+    private var ocrAssetID: UUID?
     var activeTextAssets: Set<UUID> {
-        Set([inFlightOCRAssetID, inFlightTranslationAssetID, ocrImage?.id, translationResultPanel.imageSource?.id].compactMap { $0 })
+        Set([ocrAssetID, inFlightTranslationAssetID, translationResultPanel.imageSource?.id].compactMap { $0 })
     }
     private(set) var translationPreparationTask: Task<Void, Never>?
     private var translationPreparationRequestID = UUID()
@@ -60,9 +59,6 @@ final class ResultActions {
         self.translationResultPanel = translationResultPanel ?? TranslationResultPanelController(onOpenSettings: onOpenTranslationSettings)
         self.ocrResultPanel.setOnClose { [weak self] in
             self?.cancelPendingOCR()
-        }
-        self.ocrResultPanel.setOnTranslateText { [weak self] text in
-            self?.translateText(text)
         }
         self.translationResultPanel.setOnClose { [weak self] in
             self?.cancelPendingTranslationPreparation()
@@ -142,20 +138,19 @@ final class ResultActions {
     }
 
     func recognizeText(asset: CaptureAsset) {
-        if inFlightOCRAssetID == asset.id, ocrTask != nil {
+        if ocrAssetID == asset.id, ocrTask != nil {
             ocrResultPanel.bringToFront()
             return
         }
 
-        ocrImage = nil
         ocrTask?.cancel()
         let requestID = UUID()
         ocrRequestID = requestID
-        inFlightOCRAssetID = asset.id
+        ocrAssetID = asset.id
         ocrResultPanel.showLoading()
 
         guard let url = asset.fileURL else {
-            inFlightOCRAssetID = nil
+            ocrAssetID = nil
             ocrTask = nil
             ocrResultPanel.showRecognitionMessage(ResultActionError.missingFile.localizedDescription, isError: true)
             return
@@ -168,17 +163,16 @@ final class ResultActions {
                 let output = try await Self.prepareOCR(lines)
                 try Task.checkCancellation()
                 guard requestID == ocrRequestID else { return }
-                inFlightOCRAssetID = nil
                 ocrTask = nil
                 guard output.smart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+                    ocrAssetID = nil
                     ocrResultPanel.showRecognitionMessage("没有识别到文字，请尝试更清晰或更大的截图。", isError: false)
                     return
                 }
-                ocrImage = (asset.id, url, output)
                 ocrResultPanel.show(output: output)
             } catch {
                 guard !(error is CancellationError), requestID == ocrRequestID else { return }
-                inFlightOCRAssetID = nil
+                ocrAssetID = nil
                 ocrTask = nil
                 ocrResultPanel.showRecognitionMessage("OCR 失败：\(error.localizedDescription)", isError: true)
             }
@@ -228,24 +222,10 @@ final class ResultActions {
         }
     }
 
-    func translateText(_ text: String) {
-        cancelPendingTranslationPreparation()
-        var image: TranslationImageSource?
-        if let ocrImage {
-            let layout = ocrImage.layout
-            if text == layout.smart || text == layout.original {
-                image = TranslationImageSource(id: ocrImage.id, url: ocrImage.url,
-                    bounds: text == layout.smart ? layout.smartBounds : layout.originalBounds)
-            }
-        }
-        translationResultPanel.showPreparedSource(text, image: image)
-    }
-
     private func cancelPendingOCR() {
-        ocrImage = nil
         ocrTask?.cancel()
         ocrTask = nil
-        inFlightOCRAssetID = nil
+        ocrAssetID = nil
         ocrRequestID = UUID()
     }
 

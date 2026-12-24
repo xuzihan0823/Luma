@@ -30,12 +30,28 @@ struct OCRResultPanelTests {
         #expect(controller.guide.availablePages.map(\.target) == [.source, .actions])
     }
 
-    @Test func copyButtonAndTranslationUseEditedText() throws {
+    @Test func extractionOffersOnlyCopyAtMinimumWidth() throws {
+        _ = NSApplication.shared
+        let controller = ResultActions().ocrResultPanel
+        controller.show(output: OCRTextLayout.prepare([OCRLine(text: "Test", normalizedBounds: .zero, confidence: 1)]))
+        let panel = try #require(controller.panel)
+        defer { panel.close() }
+        panel.setContentSize(panel.minSize)
+        panel.layoutIfNeeded()
+        let root = try #require(panel.contentView)
+        let actions = root.allButtons.filter { $0.target === controller }
+        #expect(actions.map(\.title) == ["复制全文"])
+        let copy = try #require(actions.first { $0.title == "复制全文" })
+        let frame = copy.convert(copy.bounds, to: root)
+        #expect(root.bounds.contains(frame) && frame.midX > root.bounds.midX)
+        #expect(!controller.guide.availablePages.contains { $0.message.contains("翻译") })
+    }
+
+    @Test func copyButtonUsesEditedText() throws {
         _ = NSApplication.shared
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        var translated: String?
-        let controller = OCRResultPanelController(pasteboard: board, onTranslateText: { translated = $0 })
+        let controller = OCRResultPanelController(pasteboard: board)
         controller.show(output: OCRTextLayout.prepare([OCRLine(text: "Test", normalizedBounds: .zero, confidence: 1)]))
         let panel = try #require(controller.panel)
         defer { panel.close() }
@@ -48,17 +64,13 @@ struct OCRResultPanelTests {
         #expect(copy.isEnabled)
         #expect(copy.sendAction(copy.action, to: copy.target))
         #expect(board.string(forType: .string) == "已校对\nTest")
-        #expect(translated == nil)
-        controller.sendToTranslation()
-        #expect(translated == "已校对\nTest")
     }
 
     @Test func switchingLayoutKeepsBothDraftsAndResetsOnNewCapture() throws {
         _ = NSApplication.shared
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        var translated: String?
-        let controller = OCRResultPanelController(pasteboard: board, onTranslateText: { translated = $0 })
+        let controller = OCRResultPanelController(pasteboard: board)
         let line = OCRLine(text: "校正", normalizedBounds: .zero, confidence: 1, originalText: "初读")
         controller.show(output: OCRTextLayout.prepare([line]))
         let panel = try #require(controller.panel)
@@ -73,11 +85,11 @@ struct OCRResultPanelTests {
         #expect(picker.sendAction(picker.action, to: picker.target))
         #expect(controller.originalText == "初读")
         controller.setOriginalTextForTesting("编辑的原始版")
-        controller.sendToTranslation()
-        #expect(translated == "编辑的原始版")
+        let copy = try #require(panel.contentView?.allButtons.first { $0.keyEquivalent == "\r" })
+        #expect(copy.sendAction(copy.action, to: copy.target))
+        #expect(board.string(forType: .string) == "编辑的原始版")
         picker.selectedSegment = 1
         #expect(picker.sendAction(picker.action, to: picker.target))
-        let copy = try #require(panel.contentView?.allButtons.first { $0.keyEquivalent == "\r" })
         #expect(copy.sendAction(copy.action, to: copy.target))
         #expect(board.string(forType: .string) == "编辑的智能版")
         picker.selectedSegment = 0

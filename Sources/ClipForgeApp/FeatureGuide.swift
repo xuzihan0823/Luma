@@ -60,7 +60,7 @@ enum GuideFeature: String, CaseIterable {
         case .ocr:
             [
                 Page(.source, "校对识别文字", "文字在本机识别。「原始排版」保留识别行，「智能排版」整理段落和表格。两种排版可以分别编辑，切换时保留修改。"),
-                Page(.actions, "使用校对后的文字", "点「复制全文」复制当前文本。点「翻译此文本」会使用编辑后的内容，交给已配置的翻译服务。")
+                Page(.actions, "复制校对后的文字", "点「复制全文」或按 ⌘↩，复制当前排版下编辑好的文字。")
             ]
         case .translation:
             [
