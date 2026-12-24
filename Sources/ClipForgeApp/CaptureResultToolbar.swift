@@ -31,7 +31,7 @@ final class CaptureResultToolbarController: NSObject {
         viewModel.onClose = { [weak self] in self?.close() }
     }
 
-    func show(asset: CaptureAsset) {
+    func show(asset: CaptureAsset, onboarding: Bool = false) {
         guard let url = asset.fileURL, let loadedImage = NSImage(contentsOf: url) else {
             resultActions.showError(title: "无法显示截图", message: "截图不存在或无法读取。")
             return
@@ -53,6 +53,12 @@ final class CaptureResultToolbarController: NSObject {
         panel.alphaValue = 0
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        panel.layoutIfNeeded()
+        if onboarding {
+            viewModel.guide.markShown()
+        } else {
+            viewModel.guide.showOnce()
+        }
 
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.18
@@ -106,6 +112,7 @@ final class CaptureResultToolbarController: NSObject {
     }
 
     private func close() {
+        viewModel.guide.dismiss()
         onTourAction?(.close)
         copyFeedbackTask?.cancel()
         panel?.orderOut(nil)
@@ -267,6 +274,7 @@ private final class ResultFirstMouseGlassEffectView: NSGlassEffectView {
 
 @MainActor
 private final class CaptureResultPreviewViewModel: ObservableObject {
+    let guide = FeatureGuide(.preview)
     weak var toolbarAnchor: NSView?
     @Published var previewImage: NSImage?
     @Published var modeTitle: String = "区域截图"
@@ -319,6 +327,7 @@ private struct CaptureResultPreviewView: View {
                 imagePreviewStage
                 actionToolbar
                     .background(SpotlightAnchor { viewModel.toolbarAnchor = $0 })
+                    .guideTarget(.actions, in: viewModel.guide)
                     .zIndex(2)
             }
             .padding(.horizontal, 12)
@@ -348,6 +357,7 @@ private struct CaptureResultPreviewView: View {
 
             Spacer(minLength: 8)
 
+            FeatureGuideButton(guide: viewModel.guide)
             Button {
                 viewModel.onClose?()
             } label: {
@@ -458,6 +468,7 @@ private struct CaptureResultPreviewView: View {
             ) {
                 viewModel.onOCR?()
             }
+            .guideTarget(.source, in: viewModel.guide)
 
             ToolbarSVGActionButton(
                 icon: .translate,

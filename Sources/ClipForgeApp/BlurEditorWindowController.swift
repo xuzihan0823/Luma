@@ -124,6 +124,8 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
+        panel.layoutIfNeeded()
+        viewModel.guide.showOnce()
 
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.16
@@ -147,6 +149,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
     }
 
     func close() {
+        viewModel.guide.dismiss()
         detectionTask?.cancel()
         copyFeedbackTask?.cancel()
         exportTask?.cancel()
@@ -154,6 +157,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        viewModel.guide.dismiss()
         detectionTask?.cancel()
         copyFeedbackTask?.cancel()
         exportTask?.cancel()
@@ -402,6 +406,7 @@ private final class BlurFirstMouseHostingView<Content: View>: NSHostingView<Cont
 
 @MainActor
 final class BlurEditorViewModel: ObservableObject {
+    let guide = FeatureGuide(.redaction)
     @Published var tool: BlurEditorTool = .smart
     @Published var styleKind: BlurStyleKind
     @Published var solidFill: SolidRedactionFill
@@ -850,6 +855,7 @@ private struct BlurEditorRootView: View {
 
             VStack(spacing: 0) {
                 recognitionBar
+                    .guideTarget(.recognition, in: viewModel.guide)
 
                 if viewModel.renderedPreviewImage == nil {
                     Text("遮蔽预览失败，已阻止导出。请撤销后重试。")
@@ -930,6 +936,7 @@ private struct BlurEditorRootView: View {
 
                 BlurEditorToolHint(tool: viewModel.tool, namespace: smartGlassNamespace)
                     .frame(maxWidth: .infinity, alignment: .trailing)
+                FeatureGuideButton(guide: viewModel.guide)
             }
         }
         .overlay {
@@ -998,6 +1005,7 @@ private struct BlurEditorRootView: View {
                     glassID: "historyCluster",
                     namespace: bottomGlassNamespace
                 ))
+                .guideTarget(.undo, in: viewModel.guide)
 
                 // Press-and-hold Original Compare Glass Pill
                 HStack(spacing: 5) {
@@ -1022,6 +1030,7 @@ private struct BlurEditorRootView: View {
                         .onEnded { _ in viewModel.isComparingOriginal = false }
                 )
                 .help("按住查看无码原图 (空格键)")
+                .guideTarget(.compare, in: viewModel.guide)
 
                 // Zoom Glass Capsule
                 HStack(spacing: 2) {
@@ -1060,6 +1069,7 @@ private struct BlurEditorRootView: View {
                     glassID: "zoomCluster",
                     namespace: bottomGlassNamespace
                 ))
+                .guideTarget(.zoom, in: viewModel.guide)
 
                 Spacer(minLength: 8)
 
@@ -1108,6 +1118,7 @@ private struct BlurEditorRootView: View {
                     .help("保存更改并返回预览 (Return)")
                 }
                 .controlSize(.large)
+                .guideTarget(.actions, in: viewModel.guide)
             }
         }
         .padding(.horizontal, 14)

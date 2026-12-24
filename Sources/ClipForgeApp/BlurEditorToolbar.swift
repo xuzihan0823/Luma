@@ -18,7 +18,9 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         super.init()
 
         tools.label = "绘制工具"
-        tools.view = NSHostingView(rootView: RedactionToolPicker(viewModel: viewModel))
+        let picker = NSHostingView(rootView: RedactionToolPicker(viewModel: viewModel))
+        tools.view = picker
+        viewModel.guide.attach(.tools, to: picker)
         tools.autovalidates = false
 
         style.label = "遮蔽样式"
@@ -39,6 +41,7 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         ))
         popup.sizeToFit()
         style.view = popup
+        viewModel.guide.attach(.style, to: popup)
         style.autovalidates = false
 
         parameters.label = "遮蔽参数"
@@ -315,6 +318,7 @@ private struct BlurEditorParameters: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
+                    .guideTarget(.color, in: viewModel.guide)
                     .transition(parameterTransition)
                 } else {
                     HStack(spacing: 6) {
@@ -327,7 +331,8 @@ private struct BlurEditorParameters: View {
                         .accessibilityLabel("遮蔽强度")
                     }
                     .padding(.horizontal, 8)
-                    .help("遮蔽强度")
+                    .help("遮蔽强度 · 向右增强打码效果，不影响智能识别")
+                    .guideTarget(.intensity, in: viewModel.guide)
                     .transition(parameterTransition)
                 }
             }
@@ -345,6 +350,7 @@ private struct BlurEditorParameters: View {
                 .padding(.trailing, 8)
                 .help("画笔粗细")
                 .frame(width: 110)
+                .guideTarget(.brushWidth, in: viewModel.guide)
                 .transition(.opacity)
             }
         }

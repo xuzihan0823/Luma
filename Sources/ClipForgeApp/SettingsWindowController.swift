@@ -17,6 +17,14 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         }
     }
 
+    var guideTarget: GuideFeature.Target {
+        switch self {
+        case .general: .general
+        case .hotKeys: .hotKeys
+        case .translation: .translation
+        }
+    }
+
     var systemImage: String {
         switch self {
         case .general: return "gearshape"
@@ -33,6 +41,7 @@ struct SettingsFeedback: Equatable {
 
 @MainActor
 final class SettingsViewModel: ObservableObject {
+    let guide = FeatureGuide(.settings)
     weak var regionPicker: NSView?
     weak var providerPicker: NSView?
     var onGuidedTranslationSaved: (() -> Void)?
@@ -431,6 +440,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        viewModel.guide.dismiss()
         viewModel.onGuidedTranslationSaved = nil
         loweredPreview?.level = .floating
         loweredPreview = nil
@@ -506,9 +516,8 @@ private struct SettingsRootView: View {
         ZStack {
             HStack {
                 Spacer()
-                Text("Luma")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
+                Text("Luma").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                FeatureGuideButton(guide: viewModel.guide)
             }
             .padding(.horizontal, 20)
 
@@ -553,6 +562,7 @@ private struct SettingsRootView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .guideTarget(tab.guideTarget, in: viewModel.guide)
                         .onHover { hovering in
                             withAnimation(.easeOut(duration: 0.14)) {
                                 hoveredTab = hovering ? tab : (hoveredTab == tab ? nil : hoveredTab)
@@ -588,6 +598,7 @@ private struct SettingsRootView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .guideTarget(tab.guideTarget, in: viewModel.guide)
                 }
             }
             .padding(3)

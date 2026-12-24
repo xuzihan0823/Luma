@@ -57,6 +57,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        FeatureGuide.automaticDefaults = .standard
         let assetRoot = AssetStore.defaultRootURL
         let store = AssetStore(rootURL: assetRoot)
         assetStore = store
@@ -181,6 +182,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        FeatureGuide.current?.dismiss()
         if guideStep == .menu { exitGuide() }
     }
 
@@ -228,6 +230,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     }
 
     private func performCapture(_ command: CaptureCommand) async {
+        FeatureGuide.current?.dismiss()
         let guided = guideStep == .shortcuts && command == .region
         if guided {
             guard prepareTrialCapture() else { return }
@@ -257,7 +260,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         let action = command == .longCapture ? pendingLongCaptureAction : .preview
         pendingLongCaptureAction = .preview
         switch action {
-        case .preview: resultToolbar.show(asset: asset)
+        case .preview: resultToolbar.show(asset: asset, onboarding: guided && guideStep == .selecting)
         case .copy: resultActions.copyImage(asset: asset)
         case .save: resultActions.saveImage(asset: asset)
         case .pin: pinWindowManager.show(asset: asset)
@@ -419,6 +422,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     private func showSettings(tab: SettingsTab?) {
         if guideStep != nil { exitGuide() }
         settingsWindow.show(tab: tab)
+        settingsWindow.viewModel.guide.showOnce()
     }
 
     @objc private func showPermissionGuide() {
@@ -504,7 +508,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         guideStep = .menu
         resultToolbar.onTourAction = nil
         guide.show(.menu, target: { [weak self] in self?.statusItem.button },
-            message: "点这里可以截图、查看历史、修改设置，也能随时重新打开「使用引导」。",
+            message: "点这里截图、查看历史或修改设置。各窗口的问号可以重看操作引导，贴图请点右键。",
             next: { [weak self] in self?.exitGuide() },
             translate: { [weak self] in self?.showTranslationGuide() },
             skip: { [weak self] in self?.exitGuide() })

@@ -96,6 +96,8 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
         panel.makeFirstResponder(root)
+        root.guide.attach(.image, to: root)
+        root.guide.showOnce()
     }
 
     func close(assetID: UUID) {
@@ -123,6 +125,7 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let panel = notification.object as? KeyablePinPanel,
               let pinID = panel.pinID else { return }
+        (panel.contentView as? PinContentView)?.guide.dismiss()
         if windows[pinID] === panel {
             windows.removeValue(forKey: pinID)
         }
@@ -209,6 +212,7 @@ private final class FirstMouseCloseButton: NSButton {
 
 @MainActor
 private final class PinContentView: NSView {
+    let guide = FeatureGuide(.pin)
     private let baseSize: CGSize
     private let imageView: NSImageView
     private let closeButton: FirstMouseCloseButton
@@ -324,6 +328,8 @@ private final class PinContentView: NSView {
             item.target = self
             item.keyEquivalentModifierMask = [.command]
         }
+        let help = menu.insertItem(withTitle: "重看贴图引导", action: #selector(FeatureGuide.replay), keyEquivalent: "", at: menu.items.count - 1)
+        help.target = guide
         return menu
     }
 

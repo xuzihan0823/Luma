@@ -3,6 +3,7 @@ import ClipForgeCore
 
 @MainActor
 final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDelegate {
+    let guide = FeatureGuide(.ocr)
     private var panel: NSPanel?
     private(set) var originalText = ""
     private(set) var isRecognizing = false
@@ -90,6 +91,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
     }
 
     func windowWillClose(_ notification: Notification) {
+        guide.dismiss()
         isRecognizing = false
         ocrProgressIndicator?.stopAnimation(nil)
         onClose?()
@@ -146,6 +148,8 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
             panel.center()
         }
         panel.makeKeyAndOrderFront(nil)
+        panel.layoutIfNeeded()
+        guide.showOnce()
         if let app = NSApp {
             app.activate(ignoringOtherApps: true)
         }
@@ -197,8 +201,10 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         header.addArrangedSubview(progressIndicator)
         header.addArrangedSubview(statusLabel)
         header.addArrangedSubview(headerSpacer)
+        header.addArrangedSubview(guide.helpButton())
 
         let (textScroll, textView) = makeScrollableTextView(editable: true)
+        guide.attach(.source, to: textScroll)
         textView.delegate = self
 
         let translateButton = NSButton(title: "翻译此文本…", target: self, action: #selector(sendToTranslation))
@@ -223,6 +229,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         buttonStack.orientation = .horizontal
         buttonStack.alignment = .centerY
         buttonStack.spacing = 8
+        guide.attach(.actions, to: buttonStack)
 
         stack.addArrangedSubview(header)
         stack.addArrangedSubview(textScroll)

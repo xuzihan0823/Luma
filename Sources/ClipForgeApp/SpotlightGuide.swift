@@ -39,8 +39,9 @@ struct SpotlightAnchor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
-enum GuideStep {
+enum GuideStep: Equatable {
     case shortcuts, selecting, result, menu, translation
+    case feature(title: String, number: Int, total: Int)
 }
 
 struct GuideCard: View {
@@ -49,6 +50,7 @@ struct GuideCard: View {
     let next: () -> Void
     let translate: () -> Void
     let skip: () -> Void
+    var previous: (() -> Void)? = nil
 
     private var labels: (String, String, String, String) {
         switch step {
@@ -57,6 +59,8 @@ struct GuideCard: View {
         case .result: ("3 / 4", "checkmark.circle", "第一张截图完成了", "下一步")
         case .menu: ("4 / 4", "menubar.rectangle", "从菜单栏找到 Luma", "完成")
         case .translation: ("可选", "globe", "选择翻译服务", "开始配置")
+        case let .feature(title, number, total):
+            ("\(number) / \(total)", "lightbulb", title, number == total ? "完成" : "下一步")
         }
     }
 
@@ -72,6 +76,10 @@ struct GuideCard: View {
             HStack(spacing: 10) {
                 Button("跳过引导", action: skip).buttonStyle(.plain).foregroundStyle(.secondary)
                 Spacer()
+                if let previous {
+                    Button("上一步", action: previous)
+                        .modifier(SettingsGlassButtonModifier(prominent: false))
+                }
                 if step == .result || step == .menu {
                     Button("设置翻译", action: translate)
                         .modifier(SettingsGlassButtonModifier(prominent: false))
@@ -84,6 +92,8 @@ struct GuideCard: View {
         .padding(20)
         .frame(width: 372)
         .fixedSize(horizontal: false, vertical: true)
+        // Keep the tour legible without taking keyboard focus from the target window.
+        .environment(\.controlActiveState, .key)
     }
 }
 
@@ -153,6 +163,7 @@ final class SpotlightMask: NSView {
 
 @MainActor
 final class SpotlightGuide: NSObject {
+    private(set) static weak var active: SpotlightGuide?
     private let backdrop = GuidePanel(level: NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1))
     private let bubble = GuidePanel(level: NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 2))
     private let mask = SpotlightMask(frame: .zero)
@@ -174,14 +185,18 @@ final class SpotlightGuide: NSObject {
     }
 
     func show(_ step: GuideStep, target: @escaping () -> NSView?, message: String,
-              next: @escaping () -> Void, translate: @escaping () -> Void, skip: @escaping () -> Void) {
+              next: @escaping () -> Void, translate: @escaping () -> Void = {}, skip: @escaping () -> Void,
+              previous: (() -> Void)? = nil, interrupted: (() -> Void)? = nil) {
+        if Self.active !== self { Self.active?.exitGuide() }
+        Self.active = self
         self.target = target
-        onExit = skip
+        onExit = interrupted ?? skip
         // In the last step only, shade the menu bar too. Keep picker menus above the mask.
         let base = step == .menu ? NSWindow.Level.statusBar : .floating
         backdrop.level = NSWindow.Level(rawValue: base.rawValue + 1)
         bubble.level = NSWindow.Level(rawValue: base.rawValue + 2)
-        let card = GuideCard(step: step, message: message, next: next, translate: translate, skip: skip)
+        let card = GuideCard(step: step, message: message, next: next, translate: translate, skip: skip,
+                             previous: previous)
         let host = NSHostingView(rootView: card)
         let size = host.fittingSize
         host.sizingOptions = []
@@ -208,10 +223,20 @@ final class SpotlightGuide: NSObject {
         layoutSpotlight(transition: true)
         guard onExit != nil else { return }
         if keyMonitor == nil {
-            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard event.keyCode == 53 else { return event }
-                MainActor.assumeIsolated { self?.exitGuide() }
-                return nil
+            var events: NSEvent.EventTypeMask = .keyDown
+            if case .feature = step { events.formUnion([.leftMouseDown, .rightMouseDown]) }
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
+                let consumed = MainActor.assumeIsolated {
+                    if event.type == .keyDown, event.keyCode == 53 {
+                        skip()
+                        return true
+                    }
+                    if case .feature = step, event.window !== self?.bubble {
+                        skip()
+                    }
+                    return false
+                }
+                return consumed ? nil : event
             }
         }
         // A picker can scroll inside a Form without a window move or resize notification.
@@ -227,6 +252,7 @@ final class SpotlightGuide: NSObject {
     @objc private func exitGuide() { onExit?() }
 
     func hide() {
+        if Self.active === self { Self.active = nil }
         target = nil
         onExit = nil
         tracking?.invalidate()
@@ -240,14 +266,20 @@ final class SpotlightGuide: NSObject {
         lastScreen = .null
     }
 
+    static func targetFrame(_ view: NSView) -> CGRect? {
+        guard let window = view.window, window.isVisible, !window.isMiniaturized,
+              !view.isHiddenOrHasHiddenAncestor else { return nil }
+        // Non-clipping AppKit hosts can report a visibleRect as large as the window.
+        let visible = view.visibleRect.intersection(view.bounds)
+        guard !visible.isEmpty else { return nil }
+        return window.convertToScreen(view.convert(visible, to: nil))
+    }
+
     private func layoutSpotlight(transition: Bool) {
-        guard let view = target?(), let window = view.window, window.isVisible,
-              !window.isMiniaturized, let screen = window.screen else {
+        guard let view = target?(), let frame = Self.targetFrame(view), let screen = view.window?.screen else {
             exitGuide()
             return
         }
-        let visible = view.visibleRect
-        let frame = visible.isEmpty ? window.frame : window.convertToScreen(view.convert(visible, to: nil))
         let focus = frame.insetBy(dx: -6, dy: -5).intersection(screen.frame)
         guard !focus.isEmpty else { exitGuide(); return }
         guard transition || focus != lastRect || lastScreen != screen.frame else { return }

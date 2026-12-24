@@ -1,0 +1,188 @@
+import AppKit
+import SwiftUI
+
+enum GuideFeature: String, CaseIterable {
+    case preview, redaction, history, longCapture, pin, ocr, translation, settings
+
+    enum Target {
+        case actions, tools, recognition, style, intensity, color, brushWidth, undo, compare, zoom
+        case list, empty, header, image, source, provider, general, hotKeys, translation
+    }
+
+    struct Page {
+        let target: Target
+        let title: String
+        let message: String
+
+        init(_ target: Target, _ title: String, _ message: String) {
+            self.target = target
+            self.title = title
+            self.message = message
+        }
+    }
+
+    var pages: [Page] {
+        switch self {
+        case .preview:
+            [
+                Page(.actions, "处理这张截图", "点「模糊」遮住敏感内容，或点「贴图」让截图浮在其他窗口上方。⌘C 复制，⌘S 另存为图片。"),
+                Page(.source, "提取文字或翻译", "「提取文字」可先校对再复制。「翻译」会直接用已配置的服务翻译截图文字。")
+            ]
+        case .redaction:
+            [
+                Page(.tools, "选择打码工具", "「智能」可以点选识别框，也能在空白处拖出矩形。「框选」适合整块区域，「画笔」适合不规则边缘，选中后可用右侧滑块调粗细。"),
+                Page(.recognition, "确认要遮住的内容", "识别框只是提示。用「智能」单击框内内容打码，再点一次取消。隐藏识别框不会移除已加的遮蔽。"),
+                Page(.style, "选择遮蔽样式", "点这里切换马赛克、高斯模糊、毛玻璃或纯色。要完全遮住账号等敏感信息，可选不透明的纯色。"),
+                Page(.intensity, "调节遮蔽强度", "往右拖，马赛克方块更大，模糊或毛玻璃效果更强。它不影响识别灵敏度。选中遮蔽时只调整该处，未选中时用于下一次打码。"),
+                Page(.color, "选择填充颜色", "纯色模式用颜色代替强度滑块。选择颜色即可更改选中的遮蔽，或用于下一次打码。"),
+                Page(.brushWidth, "调整画笔粗细", "右侧滑块控制接下来画出的笔画宽度，往右拖会变粗。左侧仍用于设置遮蔽效果。"),
+                Page(.undo, "修改已画的遮蔽", "从左到右可以撤销、重做或清空遮蔽。也可以按 ⌘Z 撤销，按 ⇧⌘Z 重做。"),
+                Page(.compare, "按住对比原图", "按住「原图」或空格键可临时查看未打码的内容，松开恢复。请留意周围是否有人能看到屏幕。"),
+                Page(.zoom, "放大检查细节", "用减号和加号缩放画面，点中间的比例或按 ⌘0 让图片适应窗口。"),
+                Page(.actions, "导出打码结果", "复制或保存会导出打码后的图片。「完成」会把结果加入历史并返回预览，历史中仍可能保留原图。")
+            ]
+        case .history:
+            [
+                Page(.empty, "在这里找回截图", "截图后，选中缩略图即可预览。按 ⌘C 复制，⌘S 另存。保留时间可在菜单栏的「最近截图与管理」里设置。"),
+                Page(.list, "切换历史截图", "点缩略图或用上下方向键选择截图。这里显示所有保留的截图，长图可以在右侧滚动查看。"),
+                Page(.actions, "复制或另存所选截图", "⌘C 复制，⌘S 另存为 PNG。两项操作都使用当前选中截图的完整分辨率。")
+            ]
+        case .longCapture:
+            [
+                Page(.header, "选择滚动方向", "开始滚动前，点箭头切换横向或纵向。右侧可以暂停、继续，或用回转箭头放弃已拼接部分，从当前画面重新开始。"),
+                Page(.image, "手动滚动，查看拼接", "在选区内缓慢滚动，Luma 会自动拼接。若提示匹配失败，慢慢滚回上一处，再继续滚动。"),
+                Page(.actions, "完成长截图", "点下方任意操作结束拼接并处理长图。可以贴图、复制、保存、提取文字或翻译。右上角的关闭按钮会取消截图。")
+            ]
+        case .pin:
+            [
+                Page(.image, "拖动与缩放贴图", "拖动图片改变位置，滚动鼠标或双指捏合缩放。右键可复制、保存、提取文字、翻译、打码或重看引导。退出引导后按 Esc 关闭贴图。")
+            ]
+        case .ocr:
+            [
+                Page(.source, "校对识别文字", "文字在本机识别。可直接在这里修改或补充内容，也可以选中一部分按 ⌘C 复制。"),
+                Page(.actions, "使用校对后的文字", "点「复制全文」复制当前文本。点「翻译此文本」会使用编辑后的内容，交给已配置的翻译服务。")
+            ]
+        case .translation:
+            [
+                Page(.source, "检查翻译原文", "上方是可编辑的原文。修改后重新点「翻译」，就能按新内容获取译文。"),
+                Page(.provider, "确认翻译服务", "这里显示当前服务。点「翻译设置」可以切换服务。使用第三方服务时，待译文字会发送给该服务。"),
+                Page(.actions, "选择目标语言", "选择目标语言后，点「翻译」或按 ⌘↩。译文出现在下方，点「复制译文」即可使用。")
+            ]
+        case .settings:
+            [
+                Page(.general, "设置保存位置", "在「通用」中选择默认保存文件夹。按 ⌘S 时会从这里打开保存对话框，截图历史的存放位置不变。"),
+                Page(.hotKeys, "设置全局快捷键", "为各个截图方式分配不同的组合键，保存后立即生效。遇到冲突时只需更换冲突的组合。"),
+                Page(.translation, "配置翻译服务", "在这里选择服务和语言。使用第三方服务时可先「测试翻译」，确认连接正常后再保存。")
+            ]
+        }
+    }
+}
+
+/// Each window owns its anchors and shares one spotlight with other feature tours.
+@MainActor
+final class FeatureGuide: NSObject {
+    static var automaticDefaults: UserDefaults?
+    private static let spotlight = SpotlightGuide()
+    private(set) static var current: FeatureGuide?
+    private let feature: GuideFeature
+    private let defaults: UserDefaults?
+    private var targets: [GuideFeature.Target: () -> NSView?] = [:]
+    private var pages: [GuideFeature.Page] = []
+    private var startedAt = ContinuousClock.now
+    private(set) var index = 0
+    private var key: String { "ClipForge.featureGuide.v1.\(feature.rawValue)" }
+
+    init(_ feature: GuideFeature, defaults: UserDefaults? = FeatureGuide.automaticDefaults) {
+        self.feature = feature
+        self.defaults = defaults
+    }
+
+    func attach(_ target: GuideFeature.Target, to view: NSView) {
+        targets[target] = { [weak view] in view }
+    }
+
+    var availablePages: [GuideFeature.Page] {
+        feature.pages.filter { page in
+            guard let view = targets[page.target]?() else { return false }
+            return SpotlightGuide.targetFrame(view) != nil
+        }
+    }
+
+    func showOnce() {
+        guard let defaults, !defaults.bool(forKey: key),
+              SpotlightGuide.active == nil else { return }
+        present()
+    }
+
+    func markShown() { defaults?.set(true, forKey: key) }
+
+    @objc func replay() {
+        if present() { markShown() }
+    }
+
+    @discardableResult
+    private func present() -> Bool {
+        let available = availablePages
+        guard !available.isEmpty else { return false }
+        Self.current?.dismiss()
+        Self.current = self
+        startedAt = .now
+        pages = available
+        move(to: 0)
+        return Self.current === self
+    }
+
+    func move(to index: Int) {
+        guard Self.current === self else { return }
+        guard pages.indices.contains(index) else { dismiss(); return }
+        self.index = index
+        if index > 0 { markShown() }
+        let page = pages[index]
+        let step = GuideStep.feature(title: page.title, number: index + 1, total: pages.count)
+        Self.spotlight.show(step, target: { [weak self] in self?.targets[page.target]?() },
+            message: page.message,
+            next: { [weak self] in self?.move(to: index + 1) },
+            skip: { [weak self] in self?.dismiss() },
+            previous: index == 0 ? nil : { [weak self] in self?.move(to: index - 1) },
+            interrupted: { [weak self] in self?.dismiss(interrupted: true) })
+    }
+
+    func dismiss(interrupted: Bool = false) {
+        guard Self.current === self else { return }
+        // A focus handoff can deactivate the app before the first card becomes readable.
+        if !interrupted || startedAt.duration(to: .now) >= .seconds(1) { markShown() }
+        Self.spotlight.hide()
+        Self.current = nil
+        pages = []
+    }
+
+    func helpButton() -> NSButton {
+        let button = NSButton(title: "", target: self, action: #selector(replay))
+        button.bezelStyle = .helpButton
+        button.toolTip = "重看使用引导"
+        button.setAccessibilityLabel("重看使用引导")
+        return button
+    }
+}
+
+extension View {
+    func guideTarget(_ target: GuideFeature.Target, in guide: FeatureGuide) -> some View {
+        background(SpotlightAnchor { [weak guide] in guide?.attach(target, to: $0) }.allowsHitTesting(false))
+    }
+}
+
+struct FeatureGuideButton: View {
+    let guide: FeatureGuide
+
+    var body: some View {
+        Button(action: guide.replay) {
+            Image(systemName: "questionmark.circle")
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("重看使用引导")
+        .help("重看使用引导")
+    }
+}

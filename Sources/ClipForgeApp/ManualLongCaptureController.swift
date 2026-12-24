@@ -169,6 +169,7 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
                 setStatus(.warning, "下一帧将超出\(reason)（\(limit) px），可保存或复制当前结果", paused: true)
 
             case .moved:
+                viewModel.guide.dismiss()
                 lastMovement = .now
                 consecutiveMismatches = 0
                 if update.canvas.length > previous.length {
@@ -394,9 +395,12 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
         panel.setFrame(panelFrame, display: true)
         panel.orderFrontRegardless()
         self.sidePanel = panel
+        panel.layoutIfNeeded()
+        viewModel.guide.showOnce()
     }
 
     private func cleanupWindows() {
+        viewModel.guide.dismiss()
         borderPanel?.orderOut(nil)
         borderPanel = nil
         borderView = nil
@@ -549,6 +553,7 @@ private struct LongCaptureLegacyChromeModifier: ViewModifier {
 
 @MainActor
 private final class LongCapturePreviewViewModel: ObservableObject {
+    let guide = FeatureGuide(.longCapture)
     enum ScrollEdge {
         case top
         case bottom
@@ -598,9 +603,12 @@ private struct LongCaptureSidePreviewView: View {
 
             VStack(spacing: 10) {
                 headerRow
+                    .guideTarget(.header, in: viewModel.guide)
                     .zIndex(1)
                 imagePreviewStage
+                    .guideTarget(.image, in: viewModel.guide)
                 actionToolbar
+                    .guideTarget(.actions, in: viewModel.guide)
                     .zIndex(2)
             }
             .padding(.horizontal, 12)
@@ -655,6 +663,8 @@ private struct LongCaptureSidePreviewView: View {
             }
 
             Spacer(minLength: 4)
+
+            FeatureGuideButton(guide: viewModel.guide)
 
             Button {
                 viewModel.onTogglePause?()

@@ -37,11 +37,18 @@ final class CaptureHistoryPanelController: NSObject, NSWindowDelegate {
     func refreshIfOpen() {
         guard window != nil else { return }
         refreshTask?.cancel()
-        refreshTask = Task { [store, model] in await model.reload(from: store) }
+        refreshTask = Task { [store, model, weak window] in
+            let opening = model.isLoading
+            await model.reload(from: store)
+            guard opening, !Task.isCancelled, let window, window.isVisible else { return }
+            window.layoutIfNeeded()
+            model.guide.showOnce()
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
         refreshTask?.cancel()
+        model.guide.dismiss()
         window = nil
         model.reset()
     }
@@ -49,6 +56,7 @@ final class CaptureHistoryPanelController: NSObject, NSWindowDelegate {
 
 @MainActor
 final class CaptureHistoryModel: ObservableObject {
+    let guide = FeatureGuide(.history)
     @Published private(set) var assets: [CaptureAsset] = []
     @Published private(set) var isLoading = true
     @Published var selectedID: UUID? {
@@ -113,6 +121,8 @@ private struct CaptureHistoryView: View {
             } else if model.assets.isEmpty {
                 ContentUnavailableView("暂无截图", systemImage: "photo.on.rectangle.angled",
                                        description: Text("新截图会显示在这里。"))
+                    .guideTarget(.empty, in: model.guide)
+                    .overlay(alignment: .topTrailing) { FeatureGuideButton(guide: model.guide).padding() }
             } else {
                 HStack(spacing: 0) {
                     sidebar
@@ -133,6 +143,7 @@ private struct CaptureHistoryView: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text("截图历史").font(.headline)
+                FeatureGuideButton(guide: model.guide)
                 Spacer()
                 Text("\(model.assets.count) 张").font(.callout).foregroundStyle(.secondary)
             }
@@ -158,6 +169,7 @@ private struct CaptureHistoryView: View {
                 }
             }
             .listStyle(.sidebar)
+            .guideTarget(.list, in: model.guide)
             .scrollContentBackground(.hidden)
             .focused($listFocused)
             .onAppear { listFocused = true }
@@ -195,6 +207,7 @@ private struct CaptureHistoryView: View {
                     .modifier(SettingsGlassButtonModifier(prominent: true))
             }
             .controlSize(.large)
+            .guideTarget(.actions, in: model.guide)
             .padding()
         }
     }

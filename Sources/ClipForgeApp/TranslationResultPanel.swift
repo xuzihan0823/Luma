@@ -3,6 +3,7 @@ import ClipForgeCore
 
 @MainActor
 final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSTextViewDelegate {
+    let guide = FeatureGuide(.translation)
     private var panel: NSPanel?
     private(set) var sourceText = ""
     private(set) var translatedText = ""
@@ -107,6 +108,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
     }
 
     func windowWillClose(_ notification: Notification) {
+        guide.dismiss()
         isPreparingSource = false
         progressIndicator?.stopAnimation(nil)
         invalidateTranslation()
@@ -223,6 +225,8 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
             panel.center()
         }
         panel.makeKeyAndOrderFront(nil)
+        panel.layoutIfNeeded()
+        guide.showOnce()
         if let app = NSApp {
             app.activate(ignoringOtherApps: true)
         }
@@ -282,6 +286,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         sourceHeader.addArrangedSubview(progressIndicator)
         sourceHeader.addArrangedSubview(sourceStatusLabel)
         sourceHeader.addArrangedSubview(sourceHeaderSpacer)
+        sourceHeader.addArrangedSubview(guide.helpButton())
 
         let (sourceScroll, sourceTextView) = makeScrollableTextView(editable: true)
         sourceTextView.delegate = self
@@ -309,6 +314,8 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         translationHeader.addArrangedSubview(providerLabel)
         translationHeader.addArrangedSubview(spacer)
         translationHeader.addArrangedSubview(settingsButton)
+        guide.attach(.provider, to: translationHeader)
+        guide.attach(.source, to: sourceScroll)
 
         let (translationScroll, translationTextView) = makeScrollableTextView(editable: false)
 
@@ -342,6 +349,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         buttonStack.orientation = .horizontal
         buttonStack.alignment = .centerY
         buttonStack.spacing = 8
+        guide.attach(.actions, to: buttonStack)
 
         stack.addArrangedSubview(sourceHeader)
         stack.addArrangedSubview(sourceScroll)
