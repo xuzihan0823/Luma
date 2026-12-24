@@ -9,6 +9,10 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
     private(set) var isRecognizing = false
     private(set) var statusMessage = ""
     private var originalTextView: NSTextView?
+    private(set) var layoutPicker: NSSegmentedControl?
+    private var originalDraft = ""
+    private var smartDraft = ""
+    private var showingSmart = true
     private var originalStatusLabel: NSTextField?
     private var ocrProgressIndicator: NSProgressIndicator?
     private var copyOriginalButton: NSButton?
@@ -40,7 +44,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
     func showLoading() {
         let panel = makePanelIfNeeded()
         isRecognizing = true
-        originalText = ""
+        resetLayouts()
         statusMessage = "正在识别文字…"
 
         ocrProgressIndicator?.startAnimation(nil)
@@ -59,10 +63,15 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         present(panel)
     }
 
-    func show(lines: [OCRLine]) {
+    func show(output: OCRTextLayout.Output) {
         let panel = makePanelIfNeeded()
         isRecognizing = false
-        originalText = OCRTextLayout.reconstruct(from: lines)
+        resetLayouts()
+        originalDraft = output.original
+        smartDraft = output.smart
+        originalText = smartDraft
+        layoutPicker?.isHidden = false
+        originalStatusLabel?.isHidden = true
         statusMessage = "可直接编辑"
 
         ocrProgressIndicator?.stopAnimation(nil)
@@ -76,10 +85,34 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         present(panel)
     }
 
+    private func resetLayouts() {
+        originalDraft = ""
+        smartDraft = ""
+        originalText = ""
+        showingSmart = true
+        layoutPicker?.selectedSegment = 1
+        layoutPicker?.isHidden = true
+        originalStatusLabel?.isHidden = false
+        originalTextView?.undoManager?.removeAllActions()
+    }
+
+    @objc private func switchLayout(_ sender: NSSegmentedControl) {
+        let smart = sender.selectedSegment == 1
+        guard !isRecognizing, smart != showingSmart, let editor = originalTextView else { return }
+        if showingSmart { smartDraft = editor.string } else { originalDraft = editor.string }
+        showingSmart = smart
+        originalText = smart ? smartDraft : originalDraft
+        editor.undoManager?.removeAllActions()
+        editor.string = originalText
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        editor.scrollRangeToVisible(editor.selectedRange())
+        updateActionAvailability()
+    }
+
     func showRecognitionMessage(_ message: String, isError: Bool) {
         let panel = makePanelIfNeeded()
         isRecognizing = false
-        originalText = ""
+        resetLayouts()
         statusMessage = message
 
         ocrProgressIndicator?.stopAnimation(nil)
@@ -211,10 +244,20 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         let headerSpacer = NSView()
         headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
+        let picker = NSSegmentedControl(labels: ["原始排版", "智能排版"], trackingMode: .selectOne,
+                                        target: self, action: #selector(switchLayout(_:)))
+        picker.selectedSegment = 1
+        picker.isHidden = true
+        picker.setAccessibilityLabel("文字排版")
+        picker.setToolTip("按识别框保留原文和行分隔", forSegment: 0)
+        picker.setToolTip("自动处理段落、表格、代码和疑似识别错误", forSegment: 1)
+        layoutPicker = picker
+
         header.addArrangedSubview(titleLabel)
         header.addArrangedSubview(headerSpacer)
         header.addArrangedSubview(progressIndicator)
         header.addArrangedSubview(statusLabel)
+        header.addArrangedSubview(picker)
         header.addArrangedSubview(guide.helpButton())
 
         let (textScroll, textView) = makeScrollableTextView(editable: true)

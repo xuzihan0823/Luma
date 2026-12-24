@@ -36,7 +36,7 @@ struct OCRResultPanelTests {
         defer { board.releaseGlobally() }
         var translated: String?
         let controller = OCRResultPanelController(pasteboard: board, onTranslateText: { translated = $0 })
-        controller.show(lines: [OCRLine(text: "Test", normalizedBounds: .zero, confidence: 1)])
+        controller.show(output: OCRTextLayout.prepare([OCRLine(text: "Test", normalizedBounds: .zero, confidence: 1)]))
         let panel = try #require(controller.panel)
         defer { panel.close() }
         controller.setOriginalTextForTesting("已校对\nTest")
@@ -51,6 +51,42 @@ struct OCRResultPanelTests {
         #expect(translated == nil)
         controller.sendToTranslation()
         #expect(translated == "已校对\nTest")
+    }
+
+    @Test func switchingLayoutKeepsBothDraftsAndResetsOnNewCapture() throws {
+        _ = NSApplication.shared
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        var translated: String?
+        let controller = OCRResultPanelController(pasteboard: board, onTranslateText: { translated = $0 })
+        let line = OCRLine(text: "校正", normalizedBounds: .zero, confidence: 1, originalText: "初读")
+        controller.show(output: OCRTextLayout.prepare([line]))
+        let panel = try #require(controller.panel)
+        defer { panel.close() }
+        let picker = try #require(controller.layoutPicker)
+        panel.setContentSize(panel.minSize)
+        panel.layoutIfNeeded()
+        #expect(!picker.isHidden && picker.frame.width >= picker.fittingSize.width - 1)
+        #expect(picker.selectedSegment == 1 && controller.originalText == "校正")
+        controller.setOriginalTextForTesting("编辑的智能版")
+        picker.selectedSegment = 0
+        #expect(picker.sendAction(picker.action, to: picker.target))
+        #expect(controller.originalText == "初读")
+        controller.setOriginalTextForTesting("编辑的原始版")
+        controller.sendToTranslation()
+        #expect(translated == "编辑的原始版")
+        picker.selectedSegment = 1
+        #expect(picker.sendAction(picker.action, to: picker.target))
+        let copy = try #require(panel.contentView?.allButtons.first { $0.keyEquivalent == "\r" })
+        #expect(copy.sendAction(copy.action, to: copy.target))
+        #expect(board.string(forType: .string) == "编辑的智能版")
+        picker.selectedSegment = 0
+        #expect(picker.sendAction(picker.action, to: picker.target))
+        #expect(controller.originalText == "编辑的原始版")
+        controller.showLoading()
+        #expect(picker.isHidden && controller.originalText.isEmpty)
+        controller.show(output: OCRTextLayout.prepare([line]))
+        #expect(controller.originalText == "校正" && picker.selectedSegment == 1)
     }
 }
 

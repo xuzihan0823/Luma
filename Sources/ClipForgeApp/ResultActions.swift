@@ -130,6 +130,13 @@ final class ResultActions {
         }
     }
 
+    // This nonisolated async call runs on the generic executor. Keep request
+    // identity and cancellation checks around it, just as for Vision itself.
+    private nonisolated static func prepareOCR(_ lines: [OCRLine]) async throws -> OCRTextLayout.Output {
+        try Task.checkCancellation()
+        return OCRTextLayout.prepare(lines)
+    }
+
     func recognizeText(asset: CaptureAsset) {
         if inFlightOCRAssetID == asset.id, ocrTask != nil {
             ocrResultPanel.bringToFront()
@@ -153,16 +160,16 @@ final class ResultActions {
             guard let self else { return }
             do {
                 let lines = try await ocrService.recognize(fileURL: url)
+                let output = try await Self.prepareOCR(lines)
                 try Task.checkCancellation()
                 guard requestID == ocrRequestID else { return }
                 inFlightOCRAssetID = nil
                 ocrTask = nil
-                let text = OCRTextLayout.reconstruct(from: lines)
-                guard text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+                guard output.smart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
                     ocrResultPanel.showRecognitionMessage("没有识别到文字，请尝试更清晰或更大的截图。", isError: false)
                     return
                 }
-                ocrResultPanel.show(lines: lines)
+                ocrResultPanel.show(output: output)
             } catch {
                 guard !(error is CancellationError), requestID == ocrRequestID else { return }
                 inFlightOCRAssetID = nil
@@ -195,16 +202,16 @@ final class ResultActions {
             guard let self else { return }
             do {
                 let lines = try await ocrService.recognize(fileURL: url)
+                let output = try await Self.prepareOCR(lines)
                 try Task.checkCancellation()
                 guard requestID == translationPreparationRequestID else { return }
                 inFlightTranslationAssetID = nil
                 translationPreparationTask = nil
-                let text = OCRTextLayout.reconstruct(from: lines)
-                guard text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+                guard output.smart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
                     translationResultPanel.showPreparationMessage("没有识别到可翻译的文字，请尝试更清晰或更大的截图。", isError: false)
                     return
                 }
-                translationResultPanel.showPreparedSource(text, autoTranslate: true)
+                translationResultPanel.showPreparedSource(output.smart, autoTranslate: true)
             } catch {
                 guard !(error is CancellationError), requestID == translationPreparationRequestID else { return }
                 inFlightTranslationAssetID = nil
