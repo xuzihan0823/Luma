@@ -135,3 +135,65 @@ func retryTileCoordinates() throws {
     #expect(normal.automaticallyDetectsLanguage)
     #expect(normal.recognitionLevel == .accurate)
 }
+
+@Test("Finishing warm-up before the first capture still protects the first user request")
+func firstCaptureAfterOCRWarmUp() {
+    var state = OCRModelPreparation()
+    let worker = Process()
+    #expect(state.begin(worker) == true)
+    #expect(state.begin(Process()) == false)
+    state.finish(worker, succeeded: true)
+    #expect(state.useStartupModel)
+    state.didRecognizeText()
+    #expect(!state.useStartupModel)
+}
+
+@Test("A slow, failed or obsolete worker cannot promote the normal OCR model")
+func slowOrFailedOCRWarmUp() {
+    var state = OCRModelPreparation()
+    let first = Process()
+    #expect(state.begin(first) == true)
+    #expect(state.useStartupModel)
+    state.didRecognizeText()
+    #expect(state.useStartupModel)
+    state.finish(first, succeeded: false)
+    #expect(state.useStartupModel)
+    #expect(state.needsRetry)
+    let next = Process()
+    #expect(state.begin(next) == true)
+    state.finish(first, succeeded: true)
+    #expect(state.worker === next)
+    #expect(state.useStartupModel)
+    state.finish(next, succeeded: true)
+    #expect(!state.useStartupModel)
+}
+
+@Test("OCR preparation retries once and ignores completion after shutdown")
+func boundedOCRPreparation() {
+    var state = OCRModelPreparation()
+    for _ in 0..<2 {
+        let worker = Process()
+        #expect(state.begin(worker) == true)
+        state.finish(worker, succeeded: false)
+    }
+    #expect(!state.needsRetry)
+    #expect(state.useStartupModel)
+    #expect(state.begin(Process()) == false)
+
+    var stopping = OCRModelPreparation()
+    let worker = Process()
+    #expect(stopping.begin(worker) == true)
+    stopping.didRecognizeText()
+    let stopped = stopping.stop()
+    #expect(stopped === worker)
+    stopping.finish(worker, succeeded: true)
+    #expect(stopping.useStartupModel)
+    #expect(!stopping.needsRetry)
+    #expect(stopping.begin(Process()) == false)
+}
+
+@Test("The isolated OCR probe actually reads the synthetic text",
+      .enabled(if: ProcessInfo.processInfo.environment["LUMA_VISION_TEST"] == "1"))
+func verifyOCRPreparation() throws {
+    try VisionOCRService.prepareModels()
+}
