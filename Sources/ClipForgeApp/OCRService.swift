@@ -198,6 +198,10 @@ struct VisionOCRService: OCRRecognizing {
                     let ascii = text.replacingOccurrences(of: "›", with: ">").replacingOccurrences(of: "‹", with: "<")
                     if observation.topCandidates(3).contains(where: { $0.string == ascii }) { text = ascii }
                 }
+                // Vision ranges apply only to the unchanged first reading.
+                if !code && text == candidate.string {
+                    text = OCRSpacing.restore(candidate, bounds: box, in: crop)
+                }
                 lines.append(OCRLine(text: text, normalizedBounds: tile.globalBounds(box),
                                      confidence: candidate.confidence, originalText: candidate.string))
             }
