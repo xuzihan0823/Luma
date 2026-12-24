@@ -11,8 +11,9 @@ struct HotKeySettingsTabView: View {
                 hotKeyRow("全屏截图", .display)
                 hotKeyRow("窗口截图", .window)
                 hotKeyRow("手动长截图", .longCapture)
+                hotKeyRow("屏幕录制", .screenRecording)
             } header: {
-                Text("全局截图快捷键")
+                Text("全局快捷键")
             } footer: {
                 Text("点「录入」后，按住 ⌘、⌥ 或 ⌃ 再按其他键，可同时按住 ⇧。按 Esc 取消。\n也可从列表选择预设。每个功能需使用不同的组合键，保存后生效。")
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -32,6 +33,8 @@ struct HotKeySettingsTabView: View {
                 }
                 .modifier(SettingsGlassButtonModifier(prominent: true))
             }
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
             .disabled(viewModel.recordingCommand != nil)
         }
     }
@@ -60,6 +63,9 @@ struct HotKeySettingsTabView: View {
                     }
                 }
                 .labelsHidden()
+                .pickerStyle(.menu)
+                .menuStyle(.button)
+                .modifier(SettingsGlassButtonModifier(prominent: false))
                 .fixedSize()
                 .disabled(viewModel.recordingCommand != nil)
             }
@@ -70,7 +76,7 @@ struct HotKeySettingsTabView: View {
                     viewModel.beginHotKeyRecording(command)
                 }
             }
-            .buttonStyle(.bordered)
+            .modifier(SettingsGlassButtonModifier(prominent: false))
             .accessibilityLabel(active ? "取消录入" : "录入" + title + "快捷键")
         }
     }

@@ -6,6 +6,7 @@ enum GlobalHotKeyCommand: UInt32, CaseIterable {
     case display = 2
     case window = 3
     case longCapture = 4
+    case screenRecording = 5
 }
 
 struct HotKeyPreferences: Codable, Equatable, Sendable {
@@ -13,6 +14,7 @@ struct HotKeyPreferences: Codable, Equatable, Sendable {
     var display: HotKeyOption = .commandControl3
     var window: HotKeyOption = .commandControl4
     var longCapture: HotKeyOption = .commandControl5
+    var screenRecording: HotKeyOption = .commandControl6
 
     static let defaults = HotKeyPreferences()
     private static let userDefaultsKey = "ClipForge.hotKeyPreferences"
@@ -38,6 +40,7 @@ struct HotKeyPreferences: Codable, Equatable, Sendable {
         case .display: return display
         case .window: return window
         case .longCapture: return longCapture
+        case .screenRecording: return screenRecording
         }
     }
 
@@ -47,11 +50,27 @@ struct HotKeyPreferences: Codable, Equatable, Sendable {
         case .display: display = option
         case .window: window = option
         case .longCapture: longCapture = option
+        case .screenRecording: screenRecording = option
         }
     }
 
     var hasDuplicates: Bool {
-        Set([region, display, window, longCapture]).count != 4
+        Set([region, display, window, longCapture, screenRecording]).count != 5
+    }
+}
+
+extension HotKeyPreferences {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        region = try values.decode(HotKeyOption.self, forKey: .region)
+        display = try values.decode(HotKeyOption.self, forKey: .display)
+        window = try values.decode(HotKeyOption.self, forKey: .window)
+        longCapture = try values.decode(HotKeyOption.self, forKey: .longCapture)
+        // Only migrate missing keys. Ongoing edits must still detect collisions.
+        let taken = [region, display, window, longCapture]
+        screenRecording = try values.decodeIfPresent(HotKeyOption.self, forKey: .screenRecording)
+            ?? [.commandControl6, .commandControl5, .commandControl4, .commandControl3, .commandControl2]
+                .first { !taken.contains($0) } ?? .commandControl6
     }
 }
 

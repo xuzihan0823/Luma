@@ -154,10 +154,10 @@ func windowCoordinates() {
     saved.window = .commandShift4
     manager.registerDefaults(saved)
     #expect(manager.unavailable == [.window])
-    #expect(active == [.commandControl2, .commandControl3, .commandControl5])
+    #expect(active == [.commandControl2, .commandControl3, .commandControl5, .commandControl6])
     #expect(manager.apply(.defaults))
     #expect(manager.unavailable.isEmpty)
-    #expect(active.count == 4)
+    #expect(active.count == 5)
     let before = attempts
     var swap = HotKeyPreferences.defaults
     swap.region = .commandControl3
@@ -170,7 +170,7 @@ func windowCoordinates() {
     changed.display = .commandOption3
     #expect(!manager.apply(changed))
     #expect(manager.preferences == swap)
-    #expect(active == [.commandControl2, .commandControl3, .commandControl4, .commandControl5])
+    #expect(active == [.commandControl2, .commandControl3, .commandControl4, .commandControl5, .commandControl6])
     manager.stop()
     #expect(active.isEmpty)
 }
