@@ -1,8 +1,26 @@
+import AppKit
 import ClipForgeCore
 import Foundation
 import ImageIO
 import Testing
 @testable import ClipForgeApp
+
+@Test("The idle status menu opens screenshot history directly without recent capture actions")
+@MainActor func compactStatusMenu() throws {
+    _ = NSApplication.shared
+    let delegate = ClipForgeAppDelegate()
+    let menu = delegate.makeMenu()
+    delegate.menuWillOpen(menu)
+    let titles = menu.items.filter { !$0.isHidden && !$0.title.isEmpty }.map(\.title)
+    #expect(titles == [
+        "区域截图", "全屏截图", "窗口截图", "滚动长截图", "屏幕录制…",
+        "截图历史…", "使用引导…", "设置…", "退出 Luma"
+    ])
+    let history = try #require(menu.item(withTitle: "截图历史…"))
+    #expect(history.submenu == nil)
+    #expect(history.target === delegate)
+    #expect(history.action == NSSelectorFromString("showHistoryPanel"))
+}
 
 private struct HistoryFixture {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -157,7 +175,7 @@ func captureHistoryPreview() async throws {
     #expect(history.first { $0.id == source.id }?.redactionLabel == "打码版")
 }
 
-@Test("Settings and menu share the saved retention and only clean up after confirmation")
+@Test("General settings persist retention and confirm before shortening it")
 @MainActor func sharedHistoryRetention() throws {
     let suite = "Luma.Retention.\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suite))
