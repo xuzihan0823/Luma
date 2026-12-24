@@ -421,6 +421,17 @@ func displayFilterCacheDiscardsStaleInFlightRefresh() async throws {
     windowView.frozenImage = nil
     #expect(!windowView.hasVisibleFrozenImage)
 
+    // Mounting or unmounting a hidden overlay must not overwrite the previous
+    // cursor before it can be saved, or after it has already been restored.
+    NSCursor.pointingHand.push()
+    defer { NSCursor.pop() }
+    for (panel, view) in [(selectionPanel, selectionView as NSView), (windowPanel, windowView as NSView)] {
+        panel.contentView = view
+        #expect(NSCursor.current == .pointingHand)
+        panel.contentView = nil
+        #expect(NSCursor.current == .pointingHand)
+    }
+
     // Escape monitor cleanly toggles active state
     let monitor = OverlayEscapeMonitor()
     #expect(!monitor.isActive)
