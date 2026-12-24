@@ -205,3 +205,103 @@ extension TranslationPanelTests {
         }
     }
 }
+
+extension TranslationPanelTests {
+    private func select(_ provider: TranslationProviderKind, in panel: TranslationResultPanelController) {
+        let popup = panel.providerPopup
+        popup.selectItem(withTitle: provider.displayName)
+        #expect(popup.sendAction(popup.action, to: popup.target))
+        #expect(panel.currentTranslationSettings().provider == provider)
+    }
+
+    @Test func switchingProviderCancelsStreamWithoutResendingText() async throws {
+        let service = StreamStub(pause: true)
+        try await withPanel(service) { panel, prefs in
+            #expect(TranslationSettings(provider: .deepL).save(to: prefs))
+            var starts = service.started.stream.makeAsyncIterator()
+            panel.showPreparedSource("sample")
+            let task = try #require(panel.translationTask)
+            _ = await starts.next()
+            select(.googleTranslate, in: panel)
+            await service.finish()
+            await task.value
+            #expect(task.isCancelled)
+            #expect(panel.translationTask == nil)
+            #expect(panel.sourceText == "sample")
+            #expect(panel.translatedText.isEmpty && !panel.canCopy)
+            #expect(!panel.displayedTranslation.contains("partial"))
+            #expect(await service.inputs == ["sample"])
+            #expect(TranslationSettings.load(from: prefs).provider == .deepL)
+        }
+    }
+
+    @Test func providerAndModelAreLocalToTheCurrentSource() async throws {
+        let service = StreamStub()
+        try await withPanel(service) { panel, prefs in
+            var settings = TranslationSettings(provider: .googleTranslate, targetLanguage: .ja, openAIModel: "first")
+            let key = try OpenAICompatibleTranslationService.modelListKey(for: settings.openAIBaseURL)
+            var list = OpenAIModelList()
+            list.add("first")
+            list.add("second")
+            settings.modelLists = [key: list]
+            #expect(settings.save(to: prefs))
+            panel.showLoading()
+            #expect(!panel.providerPopup.isEnabled)
+            panel.showPreparedSource("sample", autoTranslate: false)
+            #expect(panel.providerPopup.isEnabled)
+            #expect(panel.providerPopup.itemTitles == TranslationProviderKind.allCases.map(\.displayName))
+            #expect(panel.modelPopup.isHiddenOrHasHiddenAncestor)
+            select(.openAICompatible, in: panel)
+            #expect(!panel.modelPopup.isHiddenOrHasHiddenAncestor)
+            panel.modelPopup.selectItem(withTitle: "second")
+            select(.apple, in: panel)
+            #expect(panel.modelPopup.isHiddenOrHasHiddenAncestor)
+            #expect(try TranslationKeyAccount(settings: panel.currentTranslationSettings()) == nil)
+            select(.openAICompatible, in: panel)
+            #expect(panel.currentTranslationSettings().openAIModel == "second")
+            #expect(panel.currentTranslationSettings().targetLanguage == .ja)
+            #expect(await service.inputs.isEmpty)
+            panel.translateText()
+            await panel.translationTask?.value
+            #expect(panel.canCopy)
+            select(.deepL, in: panel)
+            #expect(!panel.canCopy && panel.pairs.isEmpty)
+            #expect(TranslationSettings.load(from: prefs) == settings)
+            panel.showPreparedSource("new", autoTranslate: false)
+            #expect(panel.currentTranslationSettings() == settings)
+        }
+    }
+
+    @Test func minimumWindowFitsToolbarAndLongModelMenu() async throws {
+        try await withPanel(StreamStub()) { panel, prefs in
+            let model = String(repeating: "long-model-", count: 20)
+            #expect(TranslationSettings(provider: .openAICompatible, openAIModel: model).save(to: prefs))
+            panel.showPreparedSource("sample")
+            await panel.translationTask?.value
+            let window = try #require(panel.panel)
+            window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: true)
+            window.layoutIfNeeded()
+            let items = try #require(window.toolbar?.visibleItems)
+            let modes = try #require(items.compactMap { $0.view as? NSSegmentedControl }.first)
+            #expect(items.contains { $0.action == #selector(FeatureGuide.replay) })
+            #expect(modes.isEnabled(forSegment: 1))
+            #expect(!modes.isEnabled(forSegment: 2))
+            let provider = panel.providerPopup.convert(panel.providerPopup.bounds, to: nil)
+            let menu = panel.modelPopup.convert(panel.modelPopup.bounds, to: nil)
+            #expect(provider.maxY <= window.contentLayoutRect.maxY)
+            #expect(provider.maxX < menu.minX && menu.width > 60)
+            #expect(panel.currentTranslationSettings().openAIModel == model)
+            if #available(macOS 26, *) {
+                #expect(panel.providerPopup.enclosingGlass != nil)
+                #expect(panel.modelPopup.enclosingGlass != nil)
+            }
+        }
+    }
+}
+
+@available(macOS 26, *)
+private extension NSView {
+    var enclosingGlass: NSGlassEffectView? {
+        (self as? NSGlassEffectView) ?? superview?.enclosingGlass
+    }
+}

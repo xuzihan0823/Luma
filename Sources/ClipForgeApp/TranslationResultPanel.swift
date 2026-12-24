@@ -27,8 +27,9 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
     private let overlay = TranslationOverlay()
     private let statusLabel = NSTextField(labelWithString: "")
     private let progress = NSProgressIndicator()
-    private let providerLabel = NSTextField(labelWithString: "")
+    let providerPopup = NSPopUpButton()
     let modelPopup = NSPopUpButton()
+    private lazy var modelControl = popupControl(modelPopup)
     private let targetPopup = NSPopUpButton()
     private let copyButton = NSButton()
     private let translateButton = NSButton()
@@ -135,27 +136,50 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         copyButton.isEnabled = false
         translateButton.title = "翻译"
         translateButton.isEnabled = !isPreparingSource && !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        providerPopup.isEnabled = !isPreparingSource
         targetPopup.isEnabled = !isPreparingSource
         modelPopup.isEnabled = !isPreparingSource
         setStatus(isPreparingSource ? "正在提取截图文字…" : "可编辑原文后重新翻译")
+        modelControl.isHidden = selectedProvider != .openAICompatible
+        guard !isPreparingSource else { return }
+        if selectedProvider == .apple && !ConfiguredTranslationService.isAppleTranslationAvailable && translationService == nil {
+            setStatus("Apple 系统翻译需要 macOS 26 或更高版本，请切换服务。")
+            translateButton.isEnabled = false
+        } else if selectedProvider == .openAICompatible && modelPopup.numberOfItems == 0 {
+            setStatus("请在「翻译设置」中添加模型。")
+            translateButton.isEnabled = false
+        }
     }
 
     func refreshTranslationSettings(resetTargetLanguage: Bool = false) {
         preparationSettings = nil
-        invalidateTranslation()
         let settings = TranslationSettings.load(from: translationDefaults)
-        providerLabel.stringValue = settings.provider.shortName
+        providerPopup.selectItem(withTitle: settings.provider.displayName)
+        // Keep the selected model when switching away from OpenAI and back in this panel.
         modelPopup.removeAllItems()
-        modelPopup.isHidden = settings.provider != .openAICompatible
-        if settings.provider == .openAICompatible {
-            let key = try? OpenAICompatibleTranslationService.modelListKey(for: settings.openAIBaseURL)
-            let models = key.flatMap { settings.modelLists?[$0]?.ids } ?? []
-            modelPopup.addItems(withTitles: models)
+        let key = try? OpenAICompatibleTranslationService.modelListKey(for: settings.openAIBaseURL)
+        let models = key.flatMap { settings.modelLists?[$0]?.ids } ?? []
+        modelPopup.addItems(withTitles: models)
+        if !settings.openAIModel.isEmpty {
             if !models.contains(settings.openAIModel) { modelPopup.addItem(withTitle: settings.openAIModel) }
             modelPopup.selectItem(withTitle: settings.openAIModel)
         }
+        invalidateTranslation()
         if resetTargetLanguage, let index = TranslationLanguage.targetLanguages.firstIndex(of: settings.targetLanguage) {
             targetPopup.selectItem(at: index)
+        }
+    }
+
+    private var selectedProvider: TranslationProviderKind? {
+        let providers = TranslationProviderKind.allCases
+        let index = providerPopup.indexOfSelectedItem
+        return providers.indices.contains(index) ? providers[index] : nil
+    }
+
+    @objc private func changeProvider() {
+        invalidateTranslation()
+        if translateButton.isEnabled, let selectedProvider {
+            setStatus("已切换到\(selectedProvider.displayName)，点「翻译」开始。")
         }
     }
 
@@ -203,6 +227,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
 
     func currentTranslationSettings() -> TranslationSettings {
         var settings = TranslationSettings.load(from: translationDefaults)
+        if let selectedProvider { settings.provider = selectedProvider }
         if settings.provider == .openAICompatible, let model = modelPopup.titleOfSelectedItem {
             settings.openAIModel = model
         }
@@ -214,7 +239,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
     }
 
     @objc func translateText() {
-        guard !isPreparingSource else { return }
+        guard !isPreparingSource, translateButton.isEnabled else { return }
         let input = sourceText
         guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         invalidateTranslation()
@@ -340,7 +365,6 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         stack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
@@ -361,12 +385,16 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         modes.selectedSegment = 0
         modes.setAccessibilityLabel("翻译视图")
         modes.setToolTip("截图翻译完成且原文可定位时可用", forSegment: 2)
-        let title = NSTextField(labelWithString: "翻译")
-        title.font = .systemFont(ofSize: 14, weight: .semibold)
-        let header = row([title, spacer(), modes, spacer(), guide.helpButton()])
-        header.edgeInsets = NSEdgeInsets(top: 0, left: 70, bottom: 0, right: 0)
-
-        providerLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        providerPopup.addItems(withTitles: TranslationProviderKind.allCases.map(\.displayName))
+        providerPopup.autoenablesItems = false
+        if !ConfiguredTranslationService.isAppleTranslationAvailable {
+            providerPopup.item(withTitle: TranslationProviderKind.apple.displayName)?.isEnabled = false
+        }
+        providerPopup.target = self
+        providerPopup.action = #selector(changeProvider)
+        providerPopup.setAccessibilityLabel("本次翻译服务")
+        providerPopup.toolTip = "仅切换本次翻译服务，不改变默认设置"
+        modelPopup.cell?.lineBreakMode = .byTruncatingMiddle
         modelPopup.target = self
         modelPopup.action = #selector(invalidateTranslation)
         modelPopup.setAccessibilityLabel("本次翻译模型")
@@ -378,8 +406,17 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         targetPopup.action = #selector(invalidateTranslation)
         targetPopup.setAccessibilityLabel("目标语言")
         let settings = NSButton(title: "翻译设置…", target: self, action: #selector(openTranslationSettings))
-        settings.controlSize = .small
-        let service = row([providerLabel, modelPopup, spacer(), NSTextField(labelWithString: "译为"), targetPopup, settings])
+        if #available(macOS 26, *) {
+            for button in [settings, copyButton, translateButton] {
+                button.bezelStyle = .glass
+                button.borderShape = .capsule
+                button.controlSize = .large
+            }
+            translateButton.bezelColor = .controlAccentColor
+            translateButton.tintProminence = .primary
+        }
+        let service = row([popupControl(providerPopup), modelControl, spacer(),
+                           NSTextField(labelWithString: "译为"), popupControl(targetPopup), settings])
         guide.attach(.provider, to: service)
 
         let body = NSView(frame: NSRect(x: 0, y: 0, width: 660, height: 400))
@@ -432,23 +469,45 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         translateButton.keyEquivalent = "\r"
         translateButton.keyEquivalentModifierMask = [.command]
         translateButton.toolTip = "翻译或停止 (⌘↩)"
-        if #available(macOS 26, *) {
-            copyButton.bezelStyle = .glass
-            translateButton.bezelStyle = .glass
-            translateButton.bezelColor = .controlAccentColor
-            translateButton.tintProminence = .primary
-        }
         let actions = row([progress, statusLabel, spacer(), copyButton, translateButton])
         guide.attach(.actions, to: actions)
-        for view in [header, service, body, actions] as [NSView] {
+        for view in [service, body, actions] as [NSView] {
             stack.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         body.heightAnchor.constraint(greaterThanOrEqualToConstant: 190).isActive = true
         window.installGlassContent(root)
+        window.titleVisibility = .visible
+        let toolbar = NSToolbar(identifier: "TranslationToolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        window.toolbarStyle = .unified
+        window.toolbar = toolbar
+        let top = (window.contentLayoutGuide as? NSLayoutGuide)?.topAnchor ?? root.safeAreaLayoutGuide.topAnchor
+        stack.topAnchor.constraint(equalTo: top, constant: 8).isActive = true
         window.initialFirstResponder = sourceTextView
         self.panel = window
         return window
+    }
+
+    // NSPopUpButton draws its own bezel even with .glass. Keep its native menu and keyboard handling.
+    private func popupControl(_ popup: NSPopUpButton) -> NSView {
+        guard #available(macOS 26, *) else { return popup }
+        popup.isBordered = false
+        popup.controlSize = .large
+        let glass = NSGlassEffectView()
+        glass.cornerRadius = 14
+        let content = NSStackView(views: [popup])
+        content.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 8)
+        glass.contentView = content
+        content.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            content.widthAnchor.constraint(equalTo: glass.widthAnchor),
+            content.heightAnchor.constraint(equalTo: glass.heightAnchor),
+            popup.heightAnchor.constraint(equalTo: content.heightAnchor),
+            glass.heightAnchor.constraint(equalToConstant: 28)
+        ])
+        return glass
     }
 
     private func configure(_ scroll: NSScrollView, _ text: NSTextView, editable: Bool = false) {
@@ -472,5 +531,38 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         text.textContainerInset = NSSize(width: 10, height: 12)
         text.textContainer?.widthTracksTextView = true
         scroll.documentView = text
+    }
+}
+
+extension TranslationResultPanelController: NSToolbarDelegate {
+    private static let modeID = NSToolbarItem.Identifier("translation.modes")
+    private static let helpID = NSToolbarItem.Identifier("translation.help")
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace, Self.modeID, .space, Self.helpID]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        let item = NSToolbarItem(itemIdentifier: identifier)
+        item.autovalidates = false
+        switch identifier {
+        case Self.modeID:
+            item.label = "翻译视图"
+            item.view = modes
+        case Self.helpID:
+            item.label = "重看使用引导"
+            item.toolTip = item.label
+            item.image = NSImage(systemSymbolName: "questionmark", accessibilityDescription: item.label)
+            item.target = guide
+            item.action = #selector(FeatureGuide.replay)
+        default:
+            return nil
+        }
+        return item
     }
 }
