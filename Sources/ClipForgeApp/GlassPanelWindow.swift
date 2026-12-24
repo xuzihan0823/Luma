@@ -18,29 +18,7 @@ final class GlassPanelWindow: NSWindow {
             defer: false
         )
         self.title = title
-        titleVisibility = .hidden
-        titlebarAppearsTransparent = true
-        isMovableByWindowBackground = true
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = true
-        isReleasedWhenClosed = false
-
-        if #available(macOS 26.0, *) {
-            let glassView = NSGlassEffectView(frame: rect)
-            glassView.style = .regular
-            glassView.autoresizingMask = [.width, .height]
-            glassView.contentView = hostingView
-            contentView = glassView
-        } else {
-            let effectView = NSVisualEffectView(frame: rect)
-            effectView.material = .hudWindow
-            effectView.blendingMode = .behindWindow
-            effectView.state = .active
-            effectView.autoresizingMask = [.width, .height]
-            effectView.addSubview(hostingView)
-            contentView = effectView
-        }
+        installGlassContent(hostingView)
 
         setContentSize(initialSize)
         center()
@@ -53,5 +31,34 @@ final class GlassPanelWindow: NSWindow {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+}
+
+extension NSWindow {
+    func installGlassContent(_ content: NSView) {
+        let rect = content.frame
+        titleVisibility = .hidden
+        titlebarAppearsTransparent = true
+        isMovableByWindowBackground = true
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        isReleasedWhenClosed = false
+
+        if #available(macOS 26.0, *) {
+            let glassView = NSGlassEffectView(frame: rect)
+            glassView.style = .regular
+            glassView.autoresizingMask = [.width, .height]
+            glassView.contentView = content
+            contentView = glassView
+        } else {
+            let effectView = NSVisualEffectView(frame: rect)
+            effectView.material = .hudWindow
+            effectView.blendingMode = .behindWindow
+            effectView.state = .active
+            effectView.autoresizingMask = [.width, .height]
+            effectView.addSubview(content)
+            contentView = effectView
+        }
     }
 }
