@@ -542,20 +542,36 @@ func regionWindowBounds() throws {
         return view
     }
 
+    let motion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     let click = overlay()
+    let mask = try #require(click.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first { $0.fillRule == .evenOdd })
+    let border = try #require(click.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first { $0 !== mask })
+    let label = try #require(click.subviews.first { $0 is NSTextField }?.layer)
+    let layers = [border, mask, label]
     click.installWindowTargets([front, back], at: point)
     #expect(click.hoveredWindow == front)
+    #expect(layers.allSatisfy { $0.animation(forKey: "windowSnap") == nil })
     click.mouseMoved(with: try event(.mouseMoved, CGPoint(x: 300, y: 200)))
     #expect(click.hoveredWindow == back)
+    #expect(border.path?.boundingBoxOfPath == back.frame)
+    for layer in layers {
+        #expect((layer.animation(forKey: "windowSnap") != nil) == motion)
+    }
+    click.mouseMoved(with: try event(.mouseMoved, point))
+    #expect(click.hoveredWindow == front)
+    #expect(border.path?.boundingBoxOfPath == front.frame)
     click.mouseDown(with: try event(.leftMouseDown, point))
+    #expect(layers.allSatisfy { $0.animation(forKey: "windowSnap") == nil })
     click.mouseUp(with: try event(.leftMouseUp, CGPoint(x: 71, y: 61)))
     #expect(result == .window(front) && !cancelled)
 
     let drag = overlay()
-    drag.installWindowTargets([front, back], at: point)
+    drag.installWindowTargets([front, back], at: CGPoint(x: 300, y: 200))
+    drag.mouseMoved(with: try event(.mouseMoved, point))
     drag.mouseDown(with: try event(.leftMouseDown, point))
     drag.mouseDragged(with: try event(.leftMouseDragged, CGPoint(x: 20, y: 12)))
     #expect(drag.hoveredWindow == nil)
+    #expect(drag.layer?.sublayers?.allSatisfy { $0.animation(forKey: "windowSnap") == nil } == true)
     drag.mouseUp(with: try event(.leftMouseUp, CGPoint(x: 20, y: 12)))
     #expect(result == .rectangle(CGRect(x: 20, y: 12, width: 50, height: 48)))
 

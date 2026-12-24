@@ -225,6 +225,7 @@ final class SelectionOverlayView: NSView {
 
     private var windowTargets: [RegionWindowTarget] = []
     private(set) var hoveredWindow: RegionWindowTarget?
+    private var clearHighlightTask: Task<Void, Never>?
     private var startPoint: CGPoint?
     private var selection = CGRect.zero
 
@@ -420,13 +421,64 @@ final class SelectionOverlayView: NSView {
         highlightWindow(at: point)
     }
 
-    private func highlightWindow(at point: CGPoint?) {
+    private func highlightWindow(at point: CGPoint?, animated: Bool = false) {
         guard startPoint == nil, !windowTargets.isEmpty else { return }
         let target = point.flatMap { position in windowTargets.first { $0.frame.contains(position) } }
-        guard target != hoveredWindow else { return }
+        guard target != hoveredWindow || !animated else { return }
         hoveredWindow = target
-        selection = target?.frame ?? .zero
+        clearHighlightTask?.cancel()
+        clearHighlightTask = nil
+
+        let moving = animated && !selection.isEmpty && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if moving, target == nil {
+            // Bridge small desktop gaps visually. Hit testing already sees empty space.
+            clearHighlightTask = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.highlightWindow(at: nil)
+            }
+            return
+        }
+
+        let next = target?.frame ?? .zero
+        if moving {
+            if next != selection { animateWindowHighlight(to: next) }
+            return
+        }
+
+        // Settle immediately on mouse down. Capture always uses the actual hit, never the animated path.
+        if !selection.isEmpty {
+            borderLayer.removeAnimation(forKey: "windowSnap")
+            dimLayer.removeAnimation(forKey: "windowSnap")
+            sizeLabel.layer?.removeAnimation(forKey: "windowSnap")
+        }
+        if selection != next {
+            selection = next
+            updateSelectionLayers()
+        }
+    }
+
+    private func animateWindowHighlight(to next: CGRect) {
+        // Start at the visible geometry, even if a previous transition is still running.
+        let border = borderLayer.presentation()?.path ?? borderLayer.path
+        let mask = dimLayer.presentation()?.path ?? dimLayer.path
+        let label = sizeLabel.layer
+        let position = label?.presentation()?.position ?? label?.position
+        selection = next
         updateSelectionLayers()
+        func move(_ layer: CALayer, _ key: String, from: Any?, to: Any?) {
+            let animation = CABasicAnimation(keyPath: key)
+            animation.fromValue = from
+            animation.toValue = to
+            animation.duration = 0.14
+            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(animation, forKey: "windowSnap")
+        }
+        move(borderLayer, "path", from: border, to: borderLayer.path)
+        move(dimLayer, "path", from: mask, to: dimLayer.path)
+        if let label, let position {
+            move(label, "position", from: NSValue(point: position), to: NSValue(point: label.position))
+        }
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -435,7 +487,7 @@ final class SelectionOverlayView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         NSCursor.crosshair.set()
-        highlightWindow(at: convert(event.locationInWindow, from: nil))
+        highlightWindow(at: convert(event.locationInWindow, from: nil), animated: true)
     }
 
     override func mouseExited(with event: NSEvent) {
