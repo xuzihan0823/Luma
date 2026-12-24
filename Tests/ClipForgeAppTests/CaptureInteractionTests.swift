@@ -219,63 +219,52 @@ private func sampleRGBA(_ image: CGImage, x: Int, y: Int) throws -> (UInt8, UInt
     return (pixel[0], pixel[1], pixel[2], pixel[3])
 }
 
-@Test("FrozenWindowCropper crops single display, clamps off-screen windows, and composites cross-display windows")
-func frozenWindowCropping() throws {
-    let primaryImage = try makeSolidImage(width: 200, height: 200, r: 220, g: 40, b: 40)
-    let leftImage = try makeSolidImage(width: 100, height: 100, r: 30, g: 90, b: 230)
-
-    let primary = FrozenDisplayFrame(
-        displayID: 1,
-        screenFrame: CGRect(x: 0, y: 0, width: 100, height: 100),
-        image: primaryImage,
-        scale: 2
-    )
-    let left = FrozenDisplayFrame(
-        displayID: 2,
-        screenFrame: CGRect(x: -100, y: 0, width: 100, height: 100),
-        image: leftImage,
-        scale: 1
-    )
-
-    // Single-display window on primary screen
-    let single = try FrozenWindowCropper.crop(
-        windowAppKitFrame: CGRect(x: 10, y: 20, width: 40, height: 30),
-        from: [primary, left]
-    )
-    #expect(single.scale == 2)
-    #expect(single.image.width == 80)
-    #expect(single.image.height == 60)
-    let singlePixel = try sampleRGBA(single.image, x: 10, y: 10)
-    #expect(singlePixel.0 > 200 && singlePixel.2 < 60)
-
-    // Partially off-screen window gets clamped to visible area
-    let clamped = try FrozenWindowCropper.crop(
-        windowAppKitFrame: CGRect(x: 80, y: 20, width: 50, height: 30),
-        from: [primary]
-    )
-    #expect(clamped.image.width == 40)
-    #expect(clamped.image.height == 60)
-
-    // Completely off-screen window throws unavailable
+@Test("Independent windows use native dimensions without shadows, cursor or desktop clipping")
+func windowConfiguration() throws {
+    let config = try ScreenCaptureProvider.windowConfiguration(size: CGSize(width: 480.5, height: 300), scale: 2)
+    #expect(config.width == 961 && config.height == 600)
+    #expect(config.ignoreShadowsSingleWindow && config.ignoreGlobalClipSingleWindow)
+    #expect(!config.showsCursor && !config.capturesAudio)
+    if #available(macOS 14.2, *) { #expect(!config.includeChildWindows) }
     #expect(throws: CaptureError.self) {
-        _ = try FrozenWindowCropper.crop(
-            windowAppKitFrame: CGRect(x: 500, y: 500, width: 40, height: 40),
-            from: [primary, left]
-        )
+        try ScreenCaptureProvider.windowConfiguration(size: .zero, scale: 1)
     }
+    #expect(throws: CaptureError.self) {
+        try ScreenCaptureProvider.windowConfiguration(size: CGSize(width: 20_000, height: 20_000), scale: 1)
+    }
+}
 
-    // Cross-display window spanning mixed scales (1x left blue + 2x primary red)
-    let cross = try FrozenWindowCropper.crop(
-        windowAppKitFrame: CGRect(x: -50, y: 25, width: 100, height: 50),
-        from: [primary, left]
-    )
-    #expect(cross.scale == 2)
-    #expect(cross.image.width == 200)
-    #expect(cross.image.height == 100)
-    let leftHalfPixel = try sampleRGBA(cross.image, x: 40, y: 50)
-    let rightHalfPixel = try sampleRGBA(cross.image, x: 160, y: 50)
-    #expect(leftHalfPixel.2 > 200 && leftHalfPixel.0 < 60)
-    #expect(rightHalfPixel.0 > 200 && rightHalfPixel.2 < 60)
+@Test("A covering red panel is absent from the selected blue window",
+      .enabled(if: ProcessInfo.processInfo.environment["LUMA_WINDOW_TEST"] == "1"))
+@MainActor func captureCoveredWindow() async throws {
+    guard #available(macOS 14.4, *) else { return }
+    _ = NSApplication.shared
+    func panel(_ rect: CGRect, color: NSColor) -> NSPanel {
+        let panel = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.backgroundColor = color
+        panel.hasShadow = false
+        panel.orderFrontRegardless()
+        panel.display()
+        return panel
+    }
+    let frame = CGRect(x: 80, y: 80, width: 160, height: 120)
+    let target = panel(frame, color: .blue)
+    let cover = panel(frame.insetBy(dx: 30, dy: 30), color: .red)
+    defer { cover.close(); target.close() }
+    try await Task.sleep(for: .milliseconds(200))
+    try await checkWindowPixels(targetID: UInt32(target.windowNumber), coverID: UInt32(cover.windowNumber), frame: frame)
+}
+
+@available(macOS 14.4, *)
+private func checkWindowPixels(targetID: UInt32, coverID: UInt32, frame: CGRect) async throws {
+    let windows = try await SCShareableContent.currentProcess.windows
+    let selected = try #require(windows.first { $0.windowID == targetID })
+    #expect(windows.contains { $0.windowID == coverID })
+    let (image, scale) = try await ScreenCaptureProvider.captureWindow(selected)
+    #expect(image.width == Int(frame.width * scale) && image.height == Int(frame.height * scale))
+    let center = try sampleRGBA(image, x: image.width / 2, y: image.height / 2)
+    #expect(center.2 > 180 && center.0 < 80)
 }
 
 private actor MockFilterLoaderState {

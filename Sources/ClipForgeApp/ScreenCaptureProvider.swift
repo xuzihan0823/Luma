@@ -97,104 +97,10 @@ actor DisplayFilterCache<Filter: Sendable> {
     }
 }
 
-struct FrozenDisplayFrame: @unchecked Sendable {
-    let displayID: CGDirectDisplayID
-    let screenFrame: CGRect
-    let image: CGImage
-    let scale: Double
-}
-
 private struct CapturedDisplayFrame: @unchecked Sendable {
     let image: CGImage
     let scale: Double
     let pointSize: CGSize
-}
-
-enum FrozenWindowCropper {
-    static func crop(
-        windowAppKitFrame: CGRect,
-        from displays: [FrozenDisplayFrame]
-    ) throws -> (image: CGImage, scale: Double) {
-        let intersections: [(display: FrozenDisplayFrame, globalRect: CGRect)] = displays.compactMap { display in
-            let clipped = windowAppKitFrame.intersection(display.screenFrame)
-            guard clipped.isNull == false, clipped.isEmpty == false, clipped.width >= 1, clipped.height >= 1 else {
-                return nil
-            }
-            return (display, clipped)
-        }
-
-        guard let first = intersections.first else {
-            throw CaptureError.unavailable("所选窗口不在可见屏幕范围内。")
-        }
-
-        if intersections.count == 1 {
-            let cropped = try cropSingleDisplay(globalRect: first.globalRect, from: first.display)
-            return (try ScreenCaptureProvider.materialize(cropped), first.display.scale)
-        }
-
-        let unionGlobal = intersections.dropFirst().reduce(first.globalRect) { partial, item in
-            partial.union(item.globalRect)
-        }
-        let targetScale = max(1, intersections.map(\.display.scale).max() ?? 1)
-        let canvasWidth = max(1, Int(ceil(unionGlobal.width * targetScale)))
-        let canvasHeight = max(1, Int(ceil(unionGlobal.height * targetScale)))
-        let colorSpace = first.display.image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
-
-        guard let context = CGContext(
-            data: nil,
-            width: canvasWidth,
-            height: canvasHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: canvasWidth * 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            throw CaptureError.unavailable("无法创建窗口截图画布。")
-        }
-        context.clear(CGRect(x: 0, y: 0, width: canvasWidth, height: canvasHeight))
-
-        for item in intersections {
-            let piece = try cropSingleDisplay(globalRect: item.globalRect, from: item.display)
-            let destRect = CGRect(
-                x: (item.globalRect.minX - unionGlobal.minX) * targetScale,
-                y: (item.globalRect.minY - unionGlobal.minY) * targetScale,
-                width: item.globalRect.width * targetScale,
-                height: item.globalRect.height * targetScale
-            )
-            context.draw(piece, in: destRect)
-        }
-
-        guard let result = context.makeImage() else {
-            throw CaptureError.unavailable("无法生成窗口截图图像。")
-        }
-        return (result, targetScale)
-    }
-
-    private static func cropSingleDisplay(
-        globalRect: CGRect,
-        from display: FrozenDisplayFrame
-    ) throws -> CGImage {
-        let localRect = globalRect.offsetBy(
-            dx: -display.screenFrame.minX,
-            dy: -display.screenFrame.minY
-        )
-        let effectiveScaleX = display.screenFrame.width > 0
-            ? Double(display.image.width) / Double(display.screenFrame.width)
-            : display.scale
-        let effectiveScaleY = display.screenFrame.height > 0
-            ? Double(display.image.height) / Double(display.screenFrame.height)
-            : display.scale
-        let scale = max(1, (effectiveScaleX + effectiveScaleY) * 0.5)
-        let mapper = PixelCoordinateMapper(pointSize: display.screenFrame.size, scale: scale)
-        let imageBounds = CGRect(x: 0, y: 0, width: display.image.width, height: display.image.height)
-        let pixelRect = mapper.pixelRect(for: localRect).intersection(imageBounds)
-        guard pixelRect.isNull == false,
-              pixelRect.isEmpty == false,
-              let cropped = display.image.cropping(to: pixelRect) else {
-            throw CaptureError.unavailable("窗口选区超出屏幕范围。")
-        }
-        return cropped
-    }
 }
 
 struct ScreenCaptureProvider: CaptureProvider {
@@ -280,7 +186,7 @@ struct ScreenCaptureProvider: CaptureProvider {
             let shareableContent = try await Self.fetchShareableContent()
             let currentProcessID = ProcessInfo.processInfo.processIdentifier
             let candidates = shareableContent.windows
-                .filter { $0.isOnScreen && $0.owningApplication?.processID != currentProcessID }
+                .filter { $0.isOnScreen && $0.owningApplication != nil && $0.owningApplication?.processID != currentProcessID }
                 .map {
                     WindowCaptureCandidate(
                         id: $0.windowID,
@@ -290,28 +196,26 @@ struct ScreenCaptureProvider: CaptureProvider {
                         layer: $0.windowLayer
                     )
                 }
-            let screenSnapshot = await allScreensSnapshot()
-            let frozenFrames = try await captureAllFrozenDisplays(
-                shareableContent: shareableContent,
-                screens: screenSnapshot.screens
-            )
-            let frozenByDisplay = Dictionary(
-                uniqueKeysWithValues: frozenFrames.map { ($0.displayID, $0.image) }
-            )
+            // Frozen desktops are only for hit testing and highlighting. Their pixels
+            // can include unrelated windows covering the selected one.
+            let frozenByDisplay = try await captureAllFrozenDisplays(shareableContent: shareableContent)
             let selectedID = try await WindowSelectionOverlayController.select(
                 candidates: candidates,
                 frozenImages: frozenByDisplay
             )
-            guard let selectedCandidate = candidates.first(where: { $0.id == selectedID }) else {
-                throw CaptureError.unavailable("所选窗口已经关闭。")
+            guard let original = shareableContent.windows.first(where: { $0.windowID == selectedID }),
+                  let owner = original.owningApplication?.processID, owner != currentProcessID else {
+                throw CaptureError.unavailable("无法确认所选窗口，请重新选择。")
             }
-
-            let windowAppKitFrame = selectedCandidate.appKitFrame(primaryMaxY: screenSnapshot.primaryMaxY)
-            let cropped = try FrozenWindowCropper.crop(
-                windowAppKitFrame: windowAppKitFrame,
-                from: frozenFrames
-            )
-            return try makeAsset(image: cropped.image, mode: mode, scale: cropped.scale)
+            let current = try await Self.fetchShareableContent()
+            guard let window = current.windows.first(where: {
+                $0.windowID == selectedID && $0.isOnScreen && $0.owningApplication?.processID == owner
+            }) else {
+                throw CaptureError.unavailable("所选窗口已经关闭或不可见。")
+            }
+            let captured = try await Self.captureWindow(window)
+            try Task.checkCancellation()
+            return try makeAsset(image: captured.image, mode: mode, scale: captured.scale)
         }
 
         let screenInfo = await currentScreenInfo()
@@ -397,64 +301,51 @@ struct ScreenCaptureProvider: CaptureProvider {
         }
     }
 
-    private func allScreensSnapshot() async -> (screens: [(displayID: CGDirectDisplayID, frame: CGRect)], primaryMaxY: CGFloat) {
-        await MainActor.run {
-            let screens = NSScreen.screens
-            let primaryMaxY = screens.first?.frame.maxY ?? 0
-            let mapped = screens.map { screen -> (CGDirectDisplayID, CGRect) in
-                let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
-                    ?? CGMainDisplayID()
-                return (displayID, screen.frame)
+    private func captureAllFrozenDisplays(
+        shareableContent: SCShareableContent
+    ) async throws -> [CGDirectDisplayID: CGImage] {
+        let entries = Self.makeDisplayFilterEntries(from: shareableContent)
+        guard !entries.isEmpty else { throw CaptureError.unavailable("没有找到可用显示器。") }
+        return try await withThrowingTaskGroup(of: (CGDirectDisplayID, CGImage).self) { group in
+            for (id, entry) in entries {
+                group.addTask {
+                    let frame = try await Self.captureFrame(filter: entry.filter.value, pointSize: entry.pointSize)
+                    return (id, frame.image)
+                }
             }
-            return (mapped, primaryMaxY)
+            var frames: [CGDirectDisplayID: CGImage] = [:]
+            for try await (id, image) in group { frames[id] = image }
+            return frames
         }
     }
 
-    private func captureAllFrozenDisplays(
-        shareableContent: SCShareableContent,
-        screens: [(displayID: CGDirectDisplayID, frame: CGRect)]
-    ) async throws -> [FrozenDisplayFrame] {
-        let displaysByID = Dictionary(
-            uniqueKeysWithValues: shareableContent.displays.map { ($0.displayID, $0) }
-        )
-        let targets: [(displayID: CGDirectDisplayID, screenFrame: CGRect, filter: SendableContentFilter, pointSize: CGSize)] = screens.compactMap { screen in
-            guard let display = displaysByID[screen.displayID] else { return nil }
-            let filter = SendableContentFilter(value: Self.makeDisplayFilter(display: display, content: shareableContent))
-            return (
-                displayID: screen.displayID,
-                screenFrame: screen.frame,
-                filter: filter,
-                pointSize: CGSize(width: display.width, height: display.height)
-            )
+    static func windowConfiguration(size: CGSize, scale: CGFloat) throws -> SCStreamConfiguration {
+        let width = (size.width * scale).rounded(.up)
+        let height = (size.height * scale).rounded(.up)
+        guard width >= 1, height >= 1, scale >= 1,
+              width <= CGFloat(LongCaptureLimits.maxOutputHeight),
+              height <= CGFloat(LongCaptureLimits.heightLimit(width: Int(width))) else {
+            throw CaptureError.unavailable("所选窗口尺寸无效或过大，请调整后重试。")
         }
+        let configuration = SCStreamConfiguration()
+        configuration.width = Int(width)
+        configuration.height = Int(height)
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration.showsCursor = false
+        configuration.capturesAudio = false
+        configuration.ignoreShadowsSingleWindow = true
+        configuration.ignoreGlobalClipSingleWindow = true
+        if #available(macOS 14.2, *) { configuration.includeChildWindows = false }
+        return configuration
+    }
 
-        guard targets.isEmpty == false else {
-            throw CaptureError.unavailable("没有找到可用显示器。")
-        }
-
-        return try await withThrowingTaskGroup(of: FrozenDisplayFrame.self) { group in
-            for target in targets {
-                group.addTask {
-                    let captured = try await Self.captureFrame(
-                        filter: target.filter.value,
-                        pointSize: target.pointSize
-                    )
-                    return FrozenDisplayFrame(
-                        displayID: target.displayID,
-                        screenFrame: target.screenFrame,
-                        image: captured.image,
-                        scale: captured.scale
-                    )
-                }
-            }
-
-            var frames: [FrozenDisplayFrame] = []
-            frames.reserveCapacity(targets.count)
-            for try await frame in group {
-                frames.append(frame)
-            }
-            return frames
-        }
+    static func captureWindow(_ window: SCWindow) async throws -> (image: CGImage, scale: Double) {
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let scale = max(1, CGFloat(filter.pointPixelScale))
+        let configuration = try windowConfiguration(size: filter.contentRect.size, scale: scale)
+        // Never fall back to a desktop crop if the selected window disappears.
+        let image = try await captureImage(filter: filter, configuration: configuration)
+        return (image, scale)
     }
 
     fileprivate static func makeDisplayFilter(
