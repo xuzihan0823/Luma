@@ -30,6 +30,36 @@ struct OCRResultPanelTests {
         #expect(controller.guide.availablePages.map(\.target) == [.source, .actions])
     }
 
+    @Test func nativeToolbarFitsAtMinimumWidthAndKeepsHelpAvailable() throws {
+        _ = NSApplication.shared
+        let controller = OCRResultPanelController()
+        controller.showLoading()
+        let window = try #require(controller.panel)
+        defer { window.close() }
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: true)
+        let toolbar = try #require(window.toolbar)
+        #expect(window.toolbarStyle == .unified)
+        let picker = try #require(controller.layoutPicker)
+        for _ in 0..<2 {
+            #expect(picker.isHidden)
+            controller.show(output: OCRTextLayout.prepare([OCRLine(text: "Test", normalizedBounds: .zero, confidence: 1)]))
+            window.layoutIfNeeded()
+            let items = try #require(toolbar.visibleItems)
+            #expect(items.filter { $0.view === picker }.count == 1)
+            #expect(!picker.isHiddenOrHasHiddenAncestor && picker.window === window)
+            #expect(picker.frame.width >= picker.fittingSize.width - 1)
+            let help = try #require(items.first { $0.action == #selector(FeatureGuide.replay) })
+            #expect(help.target === controller.guide && help.isEnabled)
+            let editor = try #require(window.initialFirstResponder as? NSTextView)
+            let scroll = try #require(editor.enclosingScrollView)
+            #expect(scroll.convert(scroll.bounds, to: nil).maxY <= window.contentLayoutRect.maxY)
+            controller.showRecognitionMessage("没有识别到文字", isError: false)
+            #expect(picker.isHidden)
+            #expect(toolbar.visibleItems?.contains { $0.action == #selector(FeatureGuide.replay) } == true)
+            controller.showLoading()
+        }
+    }
+
     @Test func extractionOffersOnlyCopyAtMinimumWidth() throws {
         _ = NSApplication.shared
         let controller = ResultActions().ocrResultPanel

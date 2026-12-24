@@ -10,6 +10,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
     private(set) var statusMessage = ""
     private var originalTextView: NSTextView?
     private(set) var layoutPicker: NSSegmentedControl?
+    private let layoutItem = NSToolbarItem(itemIdentifier: .init("ocr.layout"))
     private var originalDraft = ""
     private var smartDraft = ""
     private var showingSmart = true
@@ -57,12 +58,10 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
     func show(output: OCRTextLayout.Output) {
         let panel = makePanelIfNeeded()
         isRecognizing = false
-        resetLayouts()
+        resetLayouts(hasResult: true)
         originalDraft = output.original
         smartDraft = output.smart
         originalText = smartDraft
-        layoutPicker?.isHidden = false
-        originalStatusLabel?.isHidden = true
         statusMessage = "可直接编辑"
 
         ocrProgressIndicator?.stopAnimation(nil)
@@ -76,14 +75,15 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         present(panel)
     }
 
-    private func resetLayouts() {
+    private func resetLayouts(hasResult: Bool = false) {
         originalDraft = ""
         smartDraft = ""
         originalText = ""
         showingSmart = true
         layoutPicker?.selectedSegment = 1
-        layoutPicker?.isHidden = true
-        originalStatusLabel?.isHidden = false
+        layoutPicker?.isHidden = !hasResult
+        if #available(macOS 15, *) { layoutItem.isHidden = !hasResult }
+        originalStatusLabel?.isHidden = hasResult
         originalTextView?.undoManager?.removeAllActions()
     }
 
@@ -115,6 +115,12 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         updateActionAvailability()
 
         present(panel)
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard let panel else { return }
+        // At narrow widths AppKit otherwise moves both actions into the overflow menu.
+        panel.titleVisibility = panel.frame.width < 460 ? .hidden : .visible
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -181,7 +187,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
             backing: .buffered,
             defer: false
         )
-        panel.title = "Luma 提取文字"
+        panel.title = "提取文字"
         panel.delegate = self
         panel.minSize = CGSize(width: 400, height: 280)
 
@@ -194,21 +200,10 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         stack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 6),
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
         ])
-
-        let header = NSStackView()
-        header.orientation = .horizontal
-        header.alignment = .centerY
-        header.spacing = 8
-        header.edgeInsets = NSEdgeInsets(top: 0, left: 70, bottom: 0, right: 0)
-
-        let titleLabel = NSTextField(labelWithString: "提取文字")
-        titleLabel.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
-        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         let progressIndicator = NSProgressIndicator()
         progressIndicator.style = .spinning
@@ -219,11 +214,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         statusLabel.font = NSFont.systemFont(ofSize: 12)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.maximumNumberOfLines = 2
-        statusLabel.alignment = .right
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let headerSpacer = NSView()
-        headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let picker = NSSegmentedControl(labels: ["原始排版", "智能排版"], trackingMode: .selectOne,
                                         target: self, action: #selector(switchLayout(_:)))
@@ -234,12 +225,9 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         picker.setToolTip("自动处理段落、表格、代码和疑似识别错误", forSegment: 1)
         layoutPicker = picker
 
-        header.addArrangedSubview(titleLabel)
-        header.addArrangedSubview(headerSpacer)
-        header.addArrangedSubview(progressIndicator)
-        header.addArrangedSubview(statusLabel)
-        header.addArrangedSubview(picker)
-        header.addArrangedSubview(guide.helpButton())
+        layoutItem.label = "文字排版"
+        layoutItem.view = picker
+        layoutItem.autovalidates = false
 
         let (textScroll, textView) = makeScrollableTextView(editable: true)
         guide.attach(.source, to: textScroll)
@@ -276,15 +264,28 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
 
         guide.attach(.actions, to: copyButton)
 
-        stack.addArrangedSubview(header)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let actions = NSStackView(views: [progressIndicator, statusLabel, spacer, copyButton])
+        actions.orientation = .horizontal
+        actions.alignment = .centerY
+        actions.spacing = 8
         stack.addArrangedSubview(editor)
-        stack.addArrangedSubview(copyButton)
+        stack.addArrangedSubview(actions)
 
-        header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        actions.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         editor.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         editor.heightAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
 
         panel.installGlassContent(root)
+        panel.titleVisibility = .visible
+        let toolbar = NSToolbar(identifier: "OCRToolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        panel.toolbarStyle = .unified
+        panel.toolbar = toolbar
+        let top = (panel.contentLayoutGuide as? NSLayoutGuide)?.topAnchor ?? root.safeAreaLayoutGuide.topAnchor
+        stack.topAnchor.constraint(equalTo: top, constant: 8).isActive = true
         panel.initialFirstResponder = textView
 
         self.originalTextView = textView
@@ -318,5 +319,31 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
 
         scrollView.documentView = textView
         return (scrollView, textView)
+    }
+}
+
+extension OCRResultPanelController: NSToolbarDelegate {
+    private static let helpID = NSToolbarItem.Identifier("ocr.help")
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace, layoutItem.itemIdentifier, .space, Self.helpID]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if identifier == layoutItem.itemIdentifier { return layoutItem }
+        guard identifier == Self.helpID else { return nil }
+        let help = NSToolbarItem(itemIdentifier: identifier)
+        help.label = "重看使用引导"
+        help.toolTip = help.label
+        help.image = NSImage(systemSymbolName: "questionmark", accessibilityDescription: help.label)
+        help.target = guide
+        help.action = #selector(FeatureGuide.replay)
+        help.autovalidates = false
+        return help
     }
 }
