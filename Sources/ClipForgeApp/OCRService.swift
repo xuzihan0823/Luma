@@ -25,6 +25,42 @@ protocol OCRRecognizing: Sendable {
     func recognize(image: CGImage) async throws -> [OCRLine]
 }
 
+// A successful probe in another process cannot guarantee that the first real
+// image won't trigger a separate Vision compilation in this process.
+struct OCRModelPreparation {
+    private(set) var worker: Process?
+    private var verified = false
+    private var hasRecognizedText = false
+    private var attempts = 0
+    private var stopped = false
+
+    var useStartupModel: Bool { !hasRecognizedText || !verified }
+    var needsRetry: Bool { !stopped && attempts == 1 && worker == nil && !verified }
+
+    mutating func begin(_ process: Process) -> Bool {
+        guard !stopped, worker == nil, !verified, attempts < 2 else { return false }
+        worker = process
+        attempts += 1
+        return true
+    }
+
+    mutating func finish(_ process: Process, succeeded: Bool) {
+        guard worker === process else { return }
+        worker = nil
+        verified = succeeded
+    }
+
+    mutating func stop() -> Process? {
+        stopped = true
+        defer { worker = nil }
+        return worker
+    }
+
+    mutating func didRecognizeText() {
+        hasRecognizedText = true
+    }
+}
+
 struct VisionOCRService: OCRRecognizing {
     static let preferredLanguages = [
         "zh-Hans",
@@ -43,9 +79,9 @@ struct VisionOCRService: OCRRecognizing {
     static let minProtectedShortEdge = 1400
 
     private static let ocrQueue = DispatchQueue(label: "com.clipforge.ocr", qos: .userInitiated)
-    private static let preparationWorker = OSAllocatedUnfairLock<Process?>(initialState: nil)
+    private static let preparation = OSAllocatedUnfairLock(initialState: OCRModelPreparation())
     static let prepareArgument = "--prepare-ocr-models"
-    static var isPreparingModels: Bool { preparationWorker.withLock { $0 != nil } }
+    static var isPreparingModels: Bool { preparation.withLock { $0.worker != nil } }
 
     static func scaledDimensions(width: Int, height: Int) -> (width: Int, height: Int)? {
         guard width > 0, height > 0 else { return nil }
@@ -71,37 +107,63 @@ struct VisionOCRService: OCRRecognizing {
         let worker = Process()
         worker.executableURL = executable
         worker.arguments = [prepareArgument]
-        worker.qualityOfService = .utility
+        // Match foreground recognition so Vision exercises the same execution path.
+        worker.qualityOfService = .userInitiated
         worker.terminationHandler = { finished in
-            preparationWorker.withLock { if $0 === finished { $0 = nil } }
+            let success = finished.terminationReason == .exit && finished.terminationStatus == 0
+            preparation.withLock { $0.finish(finished, succeeded: success) }
         }
-        let shouldStart = preparationWorker.withLock { active in
-            guard active == nil else { return false }
-            active = worker
-            return true
-        }
-        guard shouldStart else { return }
+        guard preparation.withLock({ $0.begin(worker) }) else { return }
         ocrQueue.async(qos: .utility) {
+            try? prepareModels(startup: true)
+            guard preparation.withLock({ $0.worker === worker }) else { return }
             do {
-                try prepareModels(startup: true)
-                if preparationWorker.withLock({ $0 === worker }) { try worker.run() }
+                try worker.run()
+                if !preparation.withLock({ $0.worker === worker }), worker.isRunning { worker.terminate() }
             } catch {
-                preparationWorker.withLock { if $0 === worker { $0 = nil } }
+                preparation.withLock { $0.finish(worker, succeeded: false) }
             }
         }
     }
 
     static func stopWarmUp() {
-        let worker = preparationWorker.withLock { active in
-            defer { active = nil }
-            return active
-        }
+        let worker = preparation.withLock { $0.stop() }
         if let worker, worker.isRunning { worker.terminate() }
     }
 
-    // A blank image only exercises detection. Real glyphs load both script models.
+    // Mirror the sequence used by the app. A single short, monolingual request
+    // can succeed without exercising the models used by real mixed-script lines.
     static func prepareModels(startup: Bool = false) throws {
-        guard let context = CGContext(data: nil, width: 880, height: 180, bitsPerComponent: 8,
+        let short = try sampleImage(width: 1350, height: 402, lines: [
+            "Luma 文字识别测试 2026 Test sample", "Local 文字识别测试 2026 Sample",
+            "Luma 本地识别 2026 Local text", "Luma 中英文混排 2026 Test sample",
+            "Local 截图文字测试 2026 Sample"
+        ])
+        if startup {
+            try VNImageRequestHandler(cgImage: short, options: [:]).perform([makeTextRequest(startup: true)])
+            return
+        }
+        _ = try performRecognition(on: short, startup: true, checkCancellation: {})
+
+        let long = try sampleImage(width: 1440, height: 580, lines: [
+            "Luma 2026 使用本地模型识别截图中的文字，支持中文与 English 混合排版。",
+            "Local text recognition is ready. The morning light falls across the library and the garden.",
+            "这是一段较长的中文示例文字，用来验证截图中的文字能否正确读取。",
+            "The quick brown fox jumps over the lazy dog.", "Local 2026",
+            "文字识别与排版测试", "https://example.org/local"
+        ])
+        for image in [short, long] {
+            let lines = try performRecognition(on: image, startup: false, checkCancellation: {})
+            guard lines.contains(where: { OCRReading.containsHan($0.text) }),
+                  lines.contains(where: { $0.text.localizedCaseInsensitiveContains("local") }),
+                  lines.contains(where: { $0.text.contains("2026") }) else {
+                throw OCRServiceError.unreadableImage
+            }
+        }
+    }
+
+    private static func sampleImage(width: Int, height: Int, lines: [String]) throws -> CGImage {
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                       bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
             throw OCRServiceError.unreadableImage
@@ -109,13 +171,13 @@ struct VisionOCRService: OCRRecognizing {
         context.setFillColor(CGColor.white)
         context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
         let font = CTFontCreateWithName("PingFangSC-Regular" as CFString, 32, nil)
-        for (index, text) in ["本地文字识别已就绪。", "Local text recognition is ready."].enumerated() {
+        for (index, text) in lines.enumerated() {
             let line = NSAttributedString(string: text, attributes: [.init(kCTFontAttributeName as String): font])
-            context.textPosition = CGPoint(x: 30, y: 40 + index * 70)
+            context.textPosition = CGPoint(x: 38, y: 42 + index * 80)
             CTLineDraw(CTLineCreateWithAttributedString(line), context)
         }
         guard let image = context.makeImage() else { throw OCRServiceError.unreadableImage }
-        try VNImageRequestHandler(cgImage: image, options: [:]).perform([makeTextRequest(startup: startup)])
+        return image
     }
 
     func recognize(fileURL: URL) async throws -> [OCRLine] {
@@ -202,7 +264,21 @@ struct VisionOCRService: OCRRecognizing {
 
     private static func performRecognition(on image: CGImage, checkCancellation: () throws -> Void) throws -> [OCRLine] {
         // Pin one model for the entire capture, including retries and overlapping tiles.
-        let startup = isPreparingModels
+        let startup = preparation.withLock { $0.useStartupModel }
+        let lines = try performRecognition(on: image, startup: startup, checkCancellation: checkCancellation)
+        try checkCancellation()
+        if startup {
+            let retry = preparation.withLock { state in
+                if !lines.isEmpty { state.didRecognizeText() }
+                return state.needsRetry
+            }
+            if retry { warmUp() }
+        }
+        return lines
+    }
+
+    private static func performRecognition(on image: CGImage, startup: Bool,
+                                           checkCancellation: () throws -> Void) throws -> [OCRLine] {
         var result = OCRLineCollector()
         try VisionTile.scan(image, checkCancellation: checkCancellation) { tile, crop in
             var lines = try read(tile, crop: crop, startup: startup, checkCancellation: checkCancellation)
