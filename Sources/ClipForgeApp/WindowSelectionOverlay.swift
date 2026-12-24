@@ -91,7 +91,6 @@ final class WindowSelectionOverlayController {
             escapeMonitor.start { [weak self] in
                 self?.finish(.failure(CaptureError.cancelled))
             }
-            applyCrosshairCursor()
 
             for panel in panels { panel.orderFrontRegardless() }
             let focused = panels.first { $0.frame.contains(mouseLocation) } ?? panels.first
@@ -101,9 +100,7 @@ final class WindowSelectionOverlayController {
             }
             applyCrosshairCursor()
 
-            DispatchQueue.main.async { [weak self] in
-                self?.applyCrosshairCursor()
-            }
+            if let focused { refreshOverlayCrosshair(on: focused) }
         }
     }
 
@@ -269,7 +266,6 @@ final class WindowSelectionOverlayView: NSView {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         frozenLayer.contentsScale = scale
         window?.invalidateCursorRects(for: self)
-        NSCursor.crosshair.set()
     }
 
     private func updateLayerGeometry() {

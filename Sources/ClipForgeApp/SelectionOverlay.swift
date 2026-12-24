@@ -40,6 +40,18 @@ final class OverlayEscapeMonitor {
     }
 }
 
+// A nonactivating panel can become key before WindowServer hands it the pointer.
+// Reusing the same cursor then only updates AppKit's cached state. Reapply a
+// fresh instance once after presentation, without activating the app.
+@MainActor
+func refreshOverlayCrosshair(on panel: NSPanel) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(60)) { [weak panel] in
+        guard let panel, panel.isVisible, panel.frame.contains(NSEvent.mouseLocation) else { return }
+        let crosshair = NSCursor.crosshair
+        NSCursor(image: crosshair.image, hotSpot: crosshair.hotSpot).set()
+    }
+}
+
 @MainActor
 final class SelectionOverlayController: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
@@ -99,17 +111,13 @@ final class SelectionOverlayController: NSObject, NSWindowDelegate {
             escapeMonitor.start { [weak self] in
                 self?.finish(with: CaptureError.cancelled)
             }
-            applyCrosshairCursor()
 
             panel.orderFrontRegardless()
             panel.makeKey()
             panel.makeFirstResponder(view)
             applyCrosshairCursor()
 
-            // Re-assert crosshair on the next runloop turn for non-activating overlay panels.
-            DispatchQueue.main.async { [weak self] in
-                self?.applyCrosshairCursor()
-            }
+            refreshOverlayCrosshair(on: panel)
         }
     }
 
@@ -312,7 +320,6 @@ final class SelectionOverlayView: NSView {
         dimLayer.contentsScale = scale
         borderLayer.contentsScale = scale
         window?.invalidateCursorRects(for: self)
-        NSCursor.crosshair.set()
     }
 
     private func updateLayerGeometry() {
