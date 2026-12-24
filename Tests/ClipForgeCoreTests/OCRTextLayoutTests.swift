@@ -25,7 +25,13 @@ struct OCRTextLayoutTests {
             ocrBox("if you need to copy or translate it.", x: 0.08, top: 0.328, width: 0.44, height: 0.028),
         ]
 
-        let result = OCRTextLayout.reconstruct(from: lines)
+        let output = OCRTextLayout.prepare(lines)
+        let result = output.smart
+        #expect(output.originalBounds.count == 6)
+        #expect(output.smartBounds.count == 3)
+        #expect(abs(output.smartBounds[1].minY - 0.14) < 0.00001)
+        #expect(abs(output.smartBounds[1].maxY - 0.244) < 0.00001)
+        #expect(abs(output.smartBounds[2].maxY - 0.356) < 0.00001)
         let expected = """
         Capture Pipeline
 

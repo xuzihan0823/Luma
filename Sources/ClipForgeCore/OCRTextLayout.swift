@@ -21,6 +21,9 @@ public enum OCRTextLayout {
     public struct Output: Equatable, Sendable {
         public let original: String
         public let smart: String
+        /// Top-left normalized rectangles in the order of nonblank output rows.
+        public fileprivate(set) var originalBounds: [CGRect] = []
+        public fileprivate(set) var smartBounds: [CGRect] = []
     }
 
     public static func reconstruct(from lines: [OCRLine]) -> String {
@@ -46,10 +49,11 @@ public enum OCRTextLayout {
             row.boxes.map { nonEmpty[$0.index].originalText }.joined(separator: row.hasTabularGap ? "\t" : " ")
         }.joined(separator: "\n")
         let regions = splitRegions(boxes)
+        var bounds: [CGRect] = []
         let smart = regions.count == 1
-            ? reconstructColumn(rows)
-            : regions.map { reconstructColumn(groupIntoVisualRows($0)) }.joined(separator: "\n\n")
-        return Output(original: original, smart: smart)
+            ? reconstructColumn(rows, bounds: &bounds)
+            : regions.map { reconstructColumn(groupIntoVisualRows($0), bounds: &bounds) }.joined(separator: "\n\n")
+        return Output(original: original, smart: smart, originalBounds: rows.map(\.bounds), smartBounds: bounds)
     }
 
     // MARK: - Geometry Model (Top-Left Normalized Space)
@@ -99,6 +103,8 @@ public enum OCRTextLayout {
         let top: Double
         let bottom: Double
         let hasTabularGap: Bool
+
+        var bounds: CGRect { CGRect(x: left, y: top, width: width, height: height) }
 
         var width: Double { max(0, right - left) }
         var height: Double { max(0, bottom - top) }
@@ -252,18 +258,23 @@ public enum OCRTextLayout {
 
     // MARK: - Single-Column Row Grouping & Paragraph Merging
 
-    private static func reconstructColumn(_ rows: [VisualRow]) -> String {
+    private static func reconstructColumn(_ rows: [VisualRow], bounds: inout [CGRect]) -> String {
         guard rows.isEmpty == false else { return "" }
-        guard rows.count > 1 else { return rows[0].text }
+        guard rows.count > 1 else {
+            bounds.append(rows[0].bounds)
+            return rows[0].text
+        }
 
         if rows.filter({ looksLikeCodeLine($0.text) }).count >= max(1, (rows.count + 2) / 3),
            rows.contains(where: { $0.text.hasSuffix("{") || $0.text.hasPrefix("def ") ||
                $0.text.hasPrefix("func ") || $0.text.hasSuffix(":") || $0.text.hasPrefix("import ") }) {
+            bounds.append(contentsOf: rows.map(\.bounds))
             return codeBlock(rows)
         }
         // Keep repeated field records and aligned table rows separate.
         if rows.allSatisfy({ $0.hasTabularGap || isField($0.text) }) ||
             (rows.count >= 3 && rows.allSatisfy({ endsWithSentencePunctuation($0.text) && $0.text.count <= 60 })) {
+            bounds.append(contentsOf: rows.map(\.bounds))
             return rows.map(\.text).joined(separator: "\n")
         }
 
@@ -283,6 +294,7 @@ public enum OCRTextLayout {
         let blockRight = rows.map(\.right).max() ?? 1
         let blockWidth = max(0.05, blockRight - blockLeft)
 
+        bounds.append(rows[0].bounds)
         var output = rows[0].text
         var currentParagraphMaxRight = rows[0].right
 
@@ -299,12 +311,15 @@ public enum OCRTextLayout {
 
             switch decision {
             case .mergeInline:
+                bounds[bounds.count - 1] = bounds[bounds.count - 1].union(curr.bounds)
                 joinAcrossWrappedLines(&output, previous: prev.text, next: curr.text)
                 currentParagraphMaxRight = max(currentParagraphMaxRight, curr.right)
             case .lineBreak:
+                bounds.append(curr.bounds)
                 output += "\n" + curr.text
                 currentParagraphMaxRight = curr.right
             case .paragraphBreak:
+                bounds.append(curr.bounds)
                 output += "\n\n" + curr.text
                 currentParagraphMaxRight = curr.right
             }
