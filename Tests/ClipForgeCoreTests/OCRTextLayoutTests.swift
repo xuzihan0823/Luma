@@ -159,8 +159,8 @@ struct OCRTextLayoutTests {
         let expected = """
         import Foundation
         func greet(name: String) -> String {
-        let message = "Hello, \\(name)"
-        return message
+          let message = "Hello, \\(name)"
+          return message
         }
         """
         #expect(OCRTextLayout.reconstruct(from: lines) == expected)
@@ -174,5 +174,58 @@ struct OCRTextLayoutTests {
             OCRLine(text: "Second line", normalizedBounds: .zero, confidence: 0.9),
         ]
         #expect(OCRTextLayout.reconstruct(from: lines) == "First line\nSecond line")
+    }
+    @Test func originalKeepsLineBreaksAndSmartKeepsTechnicalCharacters() {
+        func pair(_ first: String, _ second: String) -> OCRTextLayout.Output {
+            OCRTextLayout.prepare([
+                ocrBox(first, x: 0.05, top: 0.10, width: 0.85, height: 0.03),
+                ocrBox(second, x: 0.05, top: 0.14, width: 0.3, height: 0.03)
+            ])
+        }
+        let url = pair("https://example.org/my-file-", "release.zip")
+        #expect(url.original == "https://example.org/my-file-\nrelease.zip")
+        #expect(url.smart == "https://example.org/my-file-release.zip")
+        #expect(pair("We use state-of-the-", "art tools.").smart == "We use state-of-the-art tools.")
+        #expect(pair("The final total is", "3.14 dollars.").smart == "The final total is 3.14 dollars.")
+        let email = [ocrBox("alice", x: 0.1, top: 0.1, width: 0.1, height: 0.03),
+                     ocrBox("@example.com", x: 0.201, top: 0.1, width: 0.24, height: 0.03)]
+        #expect(OCRTextLayout.reconstruct(from: email) == "alice@example.com")
+    }
+
+    @Test func fieldsTableAndLongValuesStayInRows() {
+        let fields = ["项目名称：Luma 截图工具", "项目版本：2026 年测试版", "系统环境：macOS 26.1"]
+        let boxes = fields.enumerated().map {
+            ocrBox($1, x: 0.05, top: Double($0) * 0.05, width: 0.5, height: 0.03)
+        }
+        #expect(OCRTextLayout.reconstruct(from: boxes) == fields.joined(separator: "\n"))
+        let rows = [["Name", "Count", "Price"], ["Apple", "12", "25.00"], ["Pear", "32", "16.00"]]
+        var table: [OCRLine] = []
+        for (y, row) in rows.enumerated() {
+            for (x, value) in row.enumerated() {
+                table.append(ocrBox(value, x: 0.04 + Double(x) * 0.33, top: Double(y) * 0.05,
+                                    width: 0.07, height: 0.03))
+            }
+        }
+        let result = OCRTextLayout.prepare(table.reversed())
+        #expect(result.smart == "Name  Count  Price\nApple  12  25.00\nPear  32  16.00")
+        #expect(result.original == "Name\tCount\tPrice\nApple\t12\t25.00\nPear\t32\t16.00")
+        let pairs = [
+            ocrBox("Project", x: 0.03, top: 0.1, width: 0.10, height: 0.03),
+            ocrBox("This is a native screenshot application", x: 0.30, top: 0.1, width: 0.60, height: 0.03),
+            ocrBox("Status", x: 0.03, top: 0.15, width: 0.10, height: 0.03),
+            ocrBox("The final version passed all checks", x: 0.30, top: 0.15, width: 0.60, height: 0.03)
+        ]
+        #expect(OCRTextLayout.reconstruct(from: pairs) ==
+                "Project  This is a native screenshot application\nStatus  The final version passed all checks")
+    }
+
+    @Test func pythonIndentationFollowsMonospaceColumns() {
+        let source = ["def total(values):", "    for value in values:", "        print(value)", "    return len(values)"]
+        let boxes = source.enumerated().map { index, line in
+            let indent = line.prefix(while: { $0 == " " }).count
+            return ocrBox(String(line.dropFirst(indent)), x: 0.04 + Double(indent) * 0.02,
+                          top: 0.04 * Double(index), width: Double(line.count - indent) * 0.02, height: 0.03)
+        }
+        #expect(OCRTextLayout.reconstruct(from: boxes) == source.joined(separator: "\n"))
     }
 }

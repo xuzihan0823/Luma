@@ -16,29 +16,38 @@ public struct OCRLine: Sendable, Equatable {
 /// Reconstructs reading order, visual lines, and natural paragraphs from raw
 /// Vision OCR observations (normalized bottom-left origin coordinates).
 public enum OCRTextLayout {
+    public struct Output: Equatable, Sendable {
+        public let original: String
+        public let smart: String
+    }
+
     public static func reconstruct(from lines: [OCRLine]) -> String {
-        let nonEmpty = lines.compactMap { line -> OCRLine? in
-            let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.isEmpty == false else { return nil }
-            return OCRLine(text: trimmed, normalizedBounds: line.normalizedBounds, confidence: line.confidence)
-        }
-        guard nonEmpty.isEmpty == false else { return "" }
+        prepare(lines).smart
+    }
+
+    public static func prepare(_ lines: [OCRLine]) -> Output {
+        let nonEmpty = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !nonEmpty.isEmpty else { return Output(original: "", smart: "") }
 
         let hasUsableGeometry = nonEmpty.contains { $0.normalizedBounds.width > 0 && $0.normalizedBounds.height > 0 }
         guard hasUsableGeometry else {
-            return nonEmpty.map(\.text).joined(separator: "\n")
+            let original = nonEmpty.map(\.text).joined(separator: "\n")
+            return Output(original: original, smart: original)
         }
 
         let boxes = nonEmpty.enumerated().map { index, line in
             LayoutBox(index: index, line: line)
         }
 
+        let rows = groupIntoVisualRows(boxes)
+        let original = rows.map { row in
+            row.boxes.map { nonEmpty[$0.index].text }.joined(separator: row.hasTabularGap ? "\t" : " ")
+        }.joined(separator: "\n")
         let regions = splitRegions(boxes)
-        let reconstructedRegions = regions
-            .map { reconstructColumn($0) }
-            .filter { $0.isEmpty == false }
-
-        return reconstructedRegions.joined(separator: "\n\n")
+        let smart = regions.count == 1
+            ? reconstructColumn(rows)
+            : regions.map { reconstructColumn(groupIntoVisualRows($0)) }.joined(separator: "\n\n")
+        return Output(original: original, smart: smart)
     }
 
     // MARK: - Geometry Model (Top-Left Normalized Space)
@@ -64,7 +73,7 @@ public enum OCRTextLayout {
 
         init(index: Int, line: OCRLine) {
             self.index = index
-            self.text = line.text
+            self.text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let rect = line.normalizedBounds
             if rect.width > 0 && rect.height > 0 {
                 self.left = Double(rect.minX)
@@ -97,6 +106,9 @@ public enum OCRTextLayout {
 
     private static func splitRegions(_ boxes: [LayoutBox], depth: Int = 0) -> [[LayoutBox]] {
         guard boxes.count >= 4, depth < 4 else { return [boxes] }
+        // If every line shares an X coordinate, no subset can have a column gutter.
+        if let maxLeft = boxes.map(\.left).max(), let minRight = boxes.map(\.right).min(),
+           maxLeft <= minRight { return [boxes] }
 
         // First try splitting along a clean vertical column gutter when the region
         // actually represents independent columns (sidebar + main content or multi-column prose).
@@ -193,8 +205,11 @@ public enum OCRTextLayout {
         // key-value tables have short single-fragment labels on the left.
         let leftMaxWidth = leftRows.map(\.width).max() ?? 0
         let leftAvgChars = Double(leftRows.reduce(0) { $0 + $1.text.count }) / Double(leftRows.count)
-        let rightAvgChars = Double(rightRows.reduce(0) { $0 + $1.text.count }) / Double(rightRows.count)
-        return leftMaxWidth < 0.28 && leftAvgChars <= 18 && rightAvgChars <= 28
+        // A third column or a verbose value does not change row membership.
+        if leftRows.contains(where: \.hasTabularGap) || rightRows.contains(where: \.hasTabularGap) {
+            return true
+        }
+        return leftMaxWidth < 0.28 && leftAvgChars <= 18
     }
 
     private static func findHorizontalBandSplit(in boxes: [LayoutBox]) -> ([LayoutBox], [LayoutBox])? {
@@ -217,9 +232,10 @@ public enum OCRTextLayout {
         guard merged.count >= 2 else { return nil }
 
         let minBandGap = medianH * 1.15
-        for i in 0..<(merged.count - 1) {
-            let gap = merged[i + 1].top - merged[i].bottom
-            guard gap >= minBandGap else { continue }
+        let gaps = (0..<(merged.count - 1)).map { merged[$0 + 1].top - merged[$0].bottom }
+        // Only probe the largest bands for spanning headers. Testing every gap
+        // repeatedly re-sorts the entire document for tall, widely spaced lists.
+        for i in gaps.indices.filter({ gaps[$0] >= minBandGap }).sorted(by: { gaps[$0] > gaps[$1] }).prefix(8) {
             let splitY = (merged[i].bottom + merged[i + 1].top) * 0.5
             let upper = boxes.filter { $0.midY < splitY }
             let lower = boxes.filter { $0.midY >= splitY }
@@ -234,10 +250,20 @@ public enum OCRTextLayout {
 
     // MARK: - Single-Column Row Grouping & Paragraph Merging
 
-    private static func reconstructColumn(_ boxes: [LayoutBox]) -> String {
-        let rows = groupIntoVisualRows(boxes)
+    private static func reconstructColumn(_ rows: [VisualRow]) -> String {
         guard rows.isEmpty == false else { return "" }
         guard rows.count > 1 else { return rows[0].text }
+
+        if rows.filter({ looksLikeCodeLine($0.text) }).count >= max(1, (rows.count + 2) / 3),
+           rows.contains(where: { $0.text.hasSuffix("{") || $0.text.hasPrefix("def ") ||
+               $0.text.hasPrefix("func ") || $0.text.hasSuffix(":") || $0.text.hasPrefix("import ") }) {
+            return codeBlock(rows)
+        }
+        // Keep repeated field records and aligned table rows separate.
+        if rows.allSatisfy({ $0.hasTabularGap || isField($0.text) }) ||
+            (rows.count >= 3 && rows.allSatisfy({ endsWithSentencePunctuation($0.text) && $0.text.count <= 60 })) {
+            return rows.map(\.text).joined(separator: "\n")
+        }
 
         let lineHeights = rows.map(\.height).filter { $0 > 0 }
         let medianHeight = median(lineHeights) ?? 0.02
@@ -271,7 +297,7 @@ public enum OCRTextLayout {
 
             switch decision {
             case .mergeInline:
-                output = joinAcrossWrappedLines(output, curr.text)
+                joinAcrossWrappedLines(&output, previous: prev.text, next: curr.text)
                 currentParagraphMaxRight = max(currentParagraphMaxRight, curr.right)
             case .lineBreak:
                 output += "\n" + curr.text
@@ -285,33 +311,43 @@ public enum OCRTextLayout {
         return output
     }
 
+    private static func codeBlock(_ rows: [VisualRow]) -> String {
+        let origin = rows.map(\.left).min() ?? 0
+        let pitch = median(rows.flatMap(\.boxes).filter { $0.text.count >= 4 }.map(\.estimatedCharWidth)) ?? 0.01
+        return rows.map { row in
+            let columns = min(128, Int(((row.left - origin) / max(0.00001, pitch)).rounded()))
+            return String(repeating: " ", count: max(0, columns)) + row.text
+        }.joined(separator: "\n")
+    }
+
+    private static func isField(_ text: String) -> Bool {
+        guard let separator = text.prefix(19).firstIndex(where: { $0 == ":" || $0 == "：" }),
+              separator != text.startIndex else { return false }
+        let value = text[text.index(after: separator)...]
+        return !value.isEmpty && !value.hasPrefix("//") && !text[..<separator].contains("/")
+    }
+
     private static func groupIntoVisualRows(_ boxes: [LayoutBox]) -> [VisualRow] {
         guard boxes.isEmpty == false else { return [] }
-        let sorted = boxes.sorted { lhs, rhs in
-            if abs(lhs.midY - rhs.midY) > 0.0001 {
-                return lhs.midY < rhs.midY
-            }
-            if abs(lhs.left - rhs.left) > 0.0001 {
-                return lhs.left < rhs.left
-            }
-            return lhs.index < rhs.index
-        }
-
+        let sorted = boxes.sorted { ($0.midY, $0.left, $0.index) < ($1.midY, $1.left, $1.index) }
         var clusters: [[LayoutBox]] = []
         for box in sorted {
-            if let clusterIndex = clusters.lastIndex(where: { belongsToSameVisualRow(box, cluster: $0) }) {
-                clusters[clusterIndex].append(box)
-            } else {
-                clusters.append([box])
+            var match: Int?
+            for index in clusters.indices.reversed() {
+                // A matching cluster can be at most 2.2 times the incoming height.
+                if let first = clusters[index].first, box.midY - first.midY > 3 * max(box.height, 0.0001) { break }
+                if belongsToSameVisualRow(box, cluster: clusters[index]) {
+                    match = index
+                    break
+                }
             }
+            if let match { clusters[match].append(box) }
+            else { clusters.append([box]) }
         }
 
         let rows = clusters.map { cluster -> VisualRow in
             let ordered = cluster.sorted { lhs, rhs in
-                if abs(lhs.left - rhs.left) > 0.0001 {
-                    return lhs.left < rhs.left
-                }
-                return lhs.index < rhs.index
+                (lhs.left, lhs.index) < (rhs.left, rhs.index)
             }
             let (joined, hasTabularGap) = joinSameRowFragments(ordered)
             let left = ordered.map(\.left).min() ?? 0
@@ -330,10 +366,7 @@ public enum OCRTextLayout {
         }
 
         return rows.sorted { lhs, rhs in
-            if abs(lhs.top - rhs.top) > 0.0001 {
-                return lhs.top < rhs.top
-            }
-            return lhs.left < rhs.left
+            (lhs.top, lhs.left) < (rhs.top, rhs.left)
         }
     }
 
@@ -407,7 +440,7 @@ public enum OCRTextLayout {
         }
 
         // 3. Preserve tabular rows, list starts, and code-like lines.
-        if prev.hasTabularGap || curr.hasTabularGap {
+        if prev.hasTabularGap || curr.hasTabularGap || isField(prev.text) || isField(curr.text) {
             return .lineBreak
         }
         if startsWithListMarker(curr.text) {
@@ -476,6 +509,10 @@ public enum OCRTextLayout {
             return left + right
         }
 
+        if gap <= avgCharWidth * 0.65 && (left.hasSuffix("@") || right.hasPrefix("@") ||
+            left.hasSuffix(".") && left.contains("@") || left.contains("://")) {
+            return left + right
+        }
         if isNoSpaceAfterScalar(lastScalar) || isNoSpaceBeforeScalar(firstScalar) {
             return left + right
         }
@@ -491,8 +528,14 @@ public enum OCRTextLayout {
         return "\(left) \(right)"
     }
 
-    private static func joinAcrossWrappedLines(_ left: String, _ right: String) -> String {
-        // De-hyphenate wrapped English words like "compre-" + "hensive" -> "comprehensive".
+    private static func joinAcrossWrappedLines(_ output: inout String, previous left: String, next right: String) {
+        let token = left.split(whereSeparator: { $0.isWhitespace }).last ?? ""
+        if token.contains("://") || token.hasPrefix("www.") || token.contains("@") {
+            output += right; return
+        }
+        if left.hasSuffix("\u{00AD}") { output.removeLast(); output += right; return }
+        // Preserve compound words and short prefixes. Join ordinary long English
+        // syllable breaks only when neither side looks like part of an identifier.
         if left.hasSuffix("-"),
            let secondLast = left.dropLast().unicodeScalars.last,
            CharacterSet.letters.contains(secondLast),
@@ -500,23 +543,28 @@ public enum OCRTextLayout {
            let first = right.unicodeScalars.first,
            CharacterSet.lowercaseLetters.contains(first),
            first.isASCII {
-            return String(left.dropLast()) + right
+            let stem = token.dropLast()
+            let continuation = right.prefix(while: { $0.isLetter })
+            if stem.count < 5 || continuation.count < 5 || !stem.allSatisfy({ $0.isLetter }) {
+                output += right; return
+            }
+            output.removeLast(); output += right; return
         }
 
         guard let lastScalar = left.unicodeScalars.last,
               let firstScalar = right.unicodeScalars.first else {
-            return left + right
+            output += right; return
         }
 
         if isNoSpaceAfterScalar(lastScalar) || isNoSpaceBeforeScalar(firstScalar) {
-            return left + right
+            output += right; return
         }
 
         if isWideScalar(lastScalar) && isWideScalar(firstScalar) {
-            return left + right
+            output += right; return
         }
 
-        return "\(left) \(right)"
+        output += " " + right
     }
 
     private static func isWideScalar(_ scalar: UnicodeScalar) -> Bool {
@@ -589,7 +637,7 @@ public enum OCRTextLayout {
             return true
         }
         // Numbered list: "1. ", "1) ", "1、", "(1) "
-        if trimmed.range(of: #"^(\(?\d{1,3}[\.\)、]\s*|[一二三四五六七八九十]+[、\.])"#, options: .regularExpression) != nil {
+        if trimmed.range(of: #"^(\(?\d{1,3}(?:\.(?!\d)|[\)、])\s*|[一二三四五六七八九十]+[、\.])"#, options: .regularExpression) != nil {
             return true
         }
         return false
