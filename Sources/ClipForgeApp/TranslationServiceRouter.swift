@@ -25,6 +25,14 @@ struct ConfiguredTranslationService: TranslationService {
     }
 
     func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        try await resolve().translate(request)
+    }
+
+    func translate(_ request: TranslationRequest, onDelta: @escaping TranslationDelta) async throws -> TranslationResult {
+        try await resolve().translate(request, onDelta: onDelta)
+    }
+
+    private func resolve() throws -> any TranslationService {
         try Task.checkCancellation()
         let settings = overrideConfiguration?.settings.sanitized() ?? TranslationSettings.load()
         let account = try TranslationKeyAccount(settings: settings)
@@ -63,7 +71,7 @@ struct ConfiguredTranslationService: TranslationService {
         }
 
         try Task.checkCancellation()
-        return try await service.translate(request)
+        return service
     }
 
     static var isAppleTranslationAvailable: Bool {

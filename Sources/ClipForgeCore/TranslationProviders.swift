@@ -50,8 +50,17 @@ private final class TranslationRedirectDelegate: NSObject, URLSessionTaskDelegat
     }
 }
 
+public typealias TranslationLineHandler = @Sendable (String) async throws -> Void
+
 public protocol TranslationHTTPClient: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+    func stream(_ request: URLRequest, onLine: @escaping TranslationLineHandler) async throws -> (Data, HTTPURLResponse)
+}
+
+public extension TranslationHTTPClient {
+    func stream(_ request: URLRequest, onLine: @escaping TranslationLineHandler) async throws -> (Data, HTTPURLResponse) {
+        try await send(request)
+    }
 }
 
 public struct URLSessionTranslationHTTPClient: TranslationHTTPClient {
@@ -59,6 +68,27 @@ public struct URLSessionTranslationHTTPClient: TranslationHTTPClient {
 
     public init(timeoutInterval: TimeInterval = 30) {
         self.timeoutInterval = timeoutInterval
+    }
+
+    public func stream(
+        _ request: URLRequest, onLine: @escaping TranslationLineHandler
+    ) async throws -> (Data, HTTPURLResponse) {
+        let (bytes, response) = try await URLSession.shared.bytes(for: request, delegate: TranslationRedirectDelegate())
+        guard let http = response as? HTTPURLResponse else {
+            throw TranslationError.failed("收到无效的网络响应。")
+        }
+        if (200..<300).contains(http.statusCode), http.mimeType == "text/event-stream" {
+            for try await line in bytes.lines {
+                try Task.checkCancellation()
+                try await onLine(line)
+                if line.trimmingCharacters(in: .whitespaces) == "data: [DONE]" { break }
+            }
+            return (Data(), http)
+        }
+        // Some compatible servers ignore stream=true and return ordinary JSON.
+        var body = Data()
+        for try await byte in bytes { body.append(byte) }
+        return (body, http)
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -132,6 +162,16 @@ public struct OpenAICompatibleTranslationService: TranslationService {
     }
 
     public func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        try await chat(request, delta: nil)
+    }
+
+    public func translate(
+        _ request: TranslationRequest, onDelta: @escaping TranslationDelta
+    ) async throws -> TranslationResult {
+        try await chat(request, delta: onDelta)
+    }
+
+    private func chat(_ request: TranslationRequest, delta: TranslationDelta?) async throws -> TranslationResult {
         guard request.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
             throw TranslationError.emptyInput
         }
@@ -151,7 +191,7 @@ public struct OpenAICompatibleTranslationService: TranslationService {
             sourceDescription = ""
         }
 
-        let systemPrompt = "You are a precise translation engine. Translate the user's text\(sourceDescription) into \(targetDescription). Preserve paragraph breaks, list structure, and inline code or symbols. Output ONLY the translated text without explanations, notes, or surrounding quotes."
+        let systemPrompt = "You are a precise translation engine. Translate the user's text\(sourceDescription) into \(targetDescription). Keep one output line per input line in the same order. Preserve paragraph breaks, list structure, and inline code or symbols. Output ONLY the translated text without explanations, notes, or surrounding quotes."
 
         struct ChatMessage: Encodable {
             let role: String
@@ -159,12 +199,14 @@ public struct OpenAICompatibleTranslationService: TranslationService {
         }
         struct ChatPayload: Encodable {
             let model: String
+            let stream: Bool?
             let temperature: Double
             let messages: [ChatMessage]
         }
 
         let payload = ChatPayload(
             model: model,
+            stream: delta == nil ? nil : true,
             temperature: 0.1,
             messages: [
                 ChatMessage(role: "system", content: systemPrompt),
@@ -176,7 +218,27 @@ public struct OpenAICompatibleTranslationService: TranslationService {
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = try JSONEncoder().encode(payload)
 
-        let (data, response) = try await performHTTP(urlRequest, via: httpClient)
+        let data: Data
+        let response: HTTPURLResponse
+        if let delta {
+            let events = ChatEvents()
+            (data, response) = try await httpClient.stream(urlRequest) { line in
+                if let text = try await events.consume(line) { await delta(text) }
+            }
+            try Task.checkCancellation()
+            if (200..<300).contains(response.statusCode), data.isEmpty {
+                let text = try await events.finish()
+                return TranslationResult(translatedText: text, sourceLanguage: request.sourceLanguage,
+                                         targetLanguage: request.targetLanguage)
+            }
+            if [400, 422].contains(response.statusCode),
+               let message = extractErrorMessage(from: data)?.lowercased(), message.contains("stream"),
+               message.contains("unsupported") || message.contains("not support") {
+                return try await chat(request, delta: nil)
+            }
+        } else {
+            (data, response) = try await performHTTP(urlRequest, via: httpClient)
+        }
         guard (200..<300).contains(response.statusCode) else {
             throw Self.mapHTTPError(statusCode: response.statusCode, data: data)
         }
@@ -187,6 +249,7 @@ public struct OpenAICompatibleTranslationService: TranslationService {
                     let content: String?
                 }
                 let message: Message
+                let finish_reason: String?
             }
             let choices: [Choice]
         }
@@ -198,6 +261,7 @@ public struct OpenAICompatibleTranslationService: TranslationService {
             throw TranslationError.failed("无法解析 OpenAI 兼容接口返回的数据。")
         }
 
+        try checkFinishReason(decoded.choices.first?.finish_reason)
         guard let content = decoded.choices.first?.message.content?
             .trimmingCharacters(in: .whitespacesAndNewlines),
               content.isEmpty == false else {
@@ -251,6 +315,51 @@ public struct OpenAICompatibleTranslationService: TranslationService {
             return .failed("OpenAI API Key 无效或无访问权限（HTTP \(statusCode)）。")
         }
         return .failed("OpenAI 接口请求失败（HTTP \(statusCode)）。")
+    }
+}
+
+private func checkFinishReason(_ reason: String?) throws {
+    guard let reason, !reason.isEmpty, reason.lowercased() != "stop" else { return }
+    if ["length", "max_tokens"].contains(reason.lowercased()) {
+        throw TranslationError.failed("模型输出达到长度限制，译文不完整。请缩短原文或更换模型。")
+    }
+    throw TranslationError.failed("模型未正常完成翻译（\(reason)）。")
+}
+
+private actor ChatEvents {
+    struct Event: Decodable {
+        struct Choice: Decodable {
+            struct Delta: Decodable { let content: String? }
+            let delta: Delta?
+            let finish_reason: String?
+        }
+        let choices: [Choice]
+    }
+
+    var text = ""
+    var completed = false
+
+    func consume(_ line: String) throws -> String? {
+        guard line.hasPrefix("data:") else { return nil }
+        let value = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        if value == "[DONE]" { completed = true; return nil }
+        let data = Data(value.utf8)
+        guard let event = try? JSONDecoder().decode(Event.self, from: data) else {
+            throw TranslationError.failed(extractErrorMessage(from: data) ?? "无法解析流式翻译响应。")
+        }
+        guard let choice = event.choices.first else { return nil }
+        try checkFinishReason(choice.finish_reason)
+        if choice.finish_reason?.lowercased() == "stop" { completed = true }
+        guard let delta = choice.delta?.content, !delta.isEmpty else { return nil }
+        text += delta
+        return delta
+    }
+
+    func finish() throws -> String {
+        guard completed else { throw TranslationError.failed("翻译连接中断，译文不完整。") }
+        let result = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !result.isEmpty else { throw TranslationError.failed("翻译接口返回了空内容。") }
+        return result
     }
 }
 

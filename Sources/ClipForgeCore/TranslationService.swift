@@ -55,8 +55,17 @@ public enum TranslationError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
+public typealias TranslationDelta = @Sendable (String) async -> Void
+
 public protocol TranslationService: Sendable {
     func translate(_ request: TranslationRequest) async throws -> TranslationResult
+    func translate(_ request: TranslationRequest, onDelta: @escaping TranslationDelta) async throws -> TranslationResult
+}
+
+public extension TranslationService {
+    func translate(_ request: TranslationRequest, onDelta: @escaping TranslationDelta) async throws -> TranslationResult {
+        try await translate(request)
+    }
 }
 
 /// Tracks the latest translation request so an older response cannot update the UI.
