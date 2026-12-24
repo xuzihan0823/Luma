@@ -102,7 +102,7 @@ import Testing
     popup.mouseEntered(with: hover)
     #expect((popup.layer?.animation(forKey: "styleHighlight") != nil) == motionEnabled)
     popup.layer?.removeAnimation(forKey: "styleChange")
-    popup.performClick(nil)
+    #expect(popup.sendAction(popup.action, to: popup.target))
     #expect(controller.stylePopover.isShown)
     #expect(controller.stylePopover.animates == motionEnabled)
     #expect(controller.stylePopover.behavior == .transient)
