@@ -242,6 +242,7 @@ func windowConfiguration() throws {
     func panel(_ rect: CGRect, color: NSColor) -> NSPanel {
         let panel = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
+        panel.animationBehavior = .none
         panel.backgroundColor = color
         panel.hasShadow = false
         panel.orderFrontRegardless()
@@ -252,15 +253,27 @@ func windowConfiguration() throws {
     let target = panel(frame, color: .blue)
     let cover = panel(frame.insetBy(dx: 30, dy: 30), color: .red)
     defer { cover.close(); target.close() }
-    try await Task.sleep(for: .milliseconds(200))
     try await checkWindowPixels(targetID: UInt32(target.windowNumber), coverID: UInt32(cover.windowNumber), frame: frame)
 }
 
 @available(macOS 14.4, *)
 private func checkWindowPixels(targetID: UInt32, coverID: UInt32, frame: CGRect) async throws {
-    let windows = try await SCShareableContent.currentProcess.windows
-    let selected = try #require(windows.first { $0.windowID == targetID })
-    #expect(windows.contains { $0.windowID == coverID })
+    // WindowServer can report zero-size or animated frames while other
+    // AppKit tests are ordering panels. Wait for both real surfaces.
+    let deadline = ContinuousClock.now + .seconds(4)
+    var selectedWindow: SCWindow?
+    repeat {
+        let windows = try await SCShareableContent.currentProcess.windows
+        if let selected = windows.first(where: { $0.windowID == targetID && $0.isOnScreen }),
+           selected.frame.size == frame.size,
+           let cover = windows.first(where: { $0.windowID == coverID && $0.isOnScreen }),
+           cover.frame.contains(CGPoint(x: selected.frame.midX, y: selected.frame.midY)) {
+            selectedWindow = selected
+            break
+        }
+        try await Task.sleep(for: .milliseconds(50))
+    } while ContinuousClock.now < deadline
+    let selected = try #require(selectedWindow)
     let (image, scale) = try await ScreenCaptureProvider.captureWindow(selected)
     #expect(image.width == Int(frame.width * scale) && image.height == Int(frame.height * scale))
     let center = try sampleRGBA(image, x: image.width / 2, y: image.height / 2)
