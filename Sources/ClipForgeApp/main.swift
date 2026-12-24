@@ -412,7 +412,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         guideStep = .shortcuts
         settingsWindow.show(tab: .hotKeys, above: resultToolbar.previewWindow)
         let model = settingsWindow.viewModel
-        let text = "点「录入」后按下区域截图组合键，也可以沿用当前设置。开始后拖动鼠标框选内容，松开完成截图。"
+        let text = "点「录入」后按下区域截图组合键，也可以沿用当前设置。开始后，单击截取高亮窗口，或拖动框选区域。"
         guide.show(.shortcuts, target: { [weak self] in
             guard let settings = self?.settingsWindow, settings.viewModel.selectedTab == .hotKeys else { return nil }
             return settings.viewModel.regionPicker ?? settings.window?.contentView

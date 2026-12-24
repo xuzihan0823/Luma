@@ -490,3 +490,106 @@ func displayFilterCacheDiscardsStaleInFlightRefresh() async throws {
     monitor.stop()
     #expect(!monitor.isActive)
 }
+
+@Test("Region window targets exclude Luma, desktop helpers and other screens, and clip across displays")
+func regionWindowBounds() throws {
+    let screen = CGRect(x: -1280, y: 1080, width: 1280, height: 720)
+    func target(_ rect: CGRect, owner: pid_t = 123, layer: Int = 0, alpha: Double = 1) -> RegionWindowTarget? {
+        RegionWindowTarget.target(from: [
+            kCGWindowNumber as String: NSNumber(value: 10),
+            kCGWindowOwnerPID as String: NSNumber(value: owner),
+            kCGWindowLayer as String: layer,
+            kCGWindowAlpha as String: alpha,
+            kCGWindowBounds as String: rect.dictionaryRepresentation
+        ], screen: screen, primaryMaxY: 1080)
+    }
+    let rect = CGRect(x: -300, y: -500, width: 400, height: 280)
+    let hit = try #require(target(rect))
+    #expect(hit.frame == CGRect(x: 980, y: 220, width: 300, height: 280))
+    #expect(hit.id == 10 && hit.owner == 123)
+    #expect(target(rect, owner: ProcessInfo.processInfo.processIdentifier) == nil)
+    #expect(target(rect, layer: 24) == nil)
+    #expect(target(rect, alpha: 0) == nil)
+    #expect(target(rect.offsetBy(dx: 0, dy: 700)) == nil)
+    #expect(target(.zero) == nil)
+}
+
+@Test("Only frozen regions snap, frontmost wins and a drag cannot turn back into a click")
+@MainActor func regionWindowGestures() throws {
+    _ = NSApplication.shared
+    let rect = CGRect(x: 0, y: 0, width: 400, height: 300)
+    let panel = SelectionOverlayController.makeOverlayPanel(contentRect: rect)
+    defer { panel.close() }
+    let image = try makeSolidImage(width: 40, height: 30, r: 0, g: 0, b: 255)
+    let front = RegionWindowTarget(id: 1, owner: 17, frame: CGRect(x: 50, y: 40, width: 160, height: 100))
+    let back = RegionWindowTarget(id: 2, owner: 18, frame: rect)
+    let point = CGPoint(x: 70, y: 60)
+    func event(_ type: NSEvent.EventType, _ location: CGPoint) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: 0,
+                                       windowNumber: panel.windowNumber, context: nil, eventNumber: 0,
+                                       clickCount: 1, pressure: 1))
+    }
+    var result: RegionSelection?
+    var cancelled = false
+    func overlay(frozen: Bool = true) -> SelectionOverlayView {
+        result = nil
+        cancelled = false
+        let view = SelectionOverlayView(frame: rect)
+        view.frozenImage = frozen ? image : nil
+        panel.contentView = view
+        view.onComplete = { result = $0 }
+        view.onCancel = { cancelled = true }
+        return view
+    }
+
+    let click = overlay()
+    click.installWindowTargets([front, back], at: point)
+    #expect(click.hoveredWindow == front)
+    click.mouseMoved(with: try event(.mouseMoved, CGPoint(x: 300, y: 200)))
+    #expect(click.hoveredWindow == back)
+    click.mouseDown(with: try event(.leftMouseDown, point))
+    click.mouseUp(with: try event(.leftMouseUp, CGPoint(x: 71, y: 61)))
+    #expect(result == .window(front) && !cancelled)
+
+    let drag = overlay()
+    drag.installWindowTargets([front, back], at: point)
+    drag.mouseDown(with: try event(.leftMouseDown, point))
+    drag.mouseDragged(with: try event(.leftMouseDragged, CGPoint(x: 20, y: 12)))
+    #expect(drag.hoveredWindow == nil)
+    drag.mouseUp(with: try event(.leftMouseUp, CGPoint(x: 20, y: 12)))
+    #expect(result == .rectangle(CGRect(x: 20, y: 12, width: 50, height: 48)))
+
+    let returned = overlay()
+    returned.installWindowTargets([front], at: point)
+    returned.mouseDown(with: try event(.leftMouseDown, point))
+    returned.mouseDragged(with: try event(.leftMouseDragged, .zero))
+    returned.mouseUp(with: try event(.leftMouseUp, point))
+    #expect(cancelled && result == nil)
+
+    let late = overlay()
+    late.mouseDown(with: try event(.leftMouseDown, point))
+    late.installWindowTargets([front], at: point)
+    #expect(late.hoveredWindow == nil)
+    late.mouseUp(with: try event(.leftMouseUp, CGPoint(x: 110, y: 90)))
+    #expect(result == .rectangle(CGRect(x: 70, y: 60, width: 40, height: 30)))
+
+    let outside = overlay()
+    outside.installWindowTargets([front], at: point)
+    outside.mouseMoved(with: try event(.mouseMoved, .zero))
+    #expect(outside.hoveredWindow == nil)
+    outside.mouseDown(with: try event(.leftMouseDown, .zero))
+    outside.mouseUp(with: try event(.leftMouseUp, .zero))
+    #expect(cancelled && result == nil)
+
+    let cancel = overlay()
+    cancel.installWindowTargets([front], at: point)
+    cancel.rightMouseDown(with: try event(.rightMouseDown, point))
+    #expect(cancelled && result == nil)
+
+    let transparent = overlay(frozen: false)
+    transparent.installWindowTargets([front], at: point)
+    #expect(transparent.hoveredWindow == nil)
+    transparent.mouseDown(with: try event(.leftMouseDown, point))
+    transparent.mouseUp(with: try event(.leftMouseUp, point))
+    #expect(cancelled && result == nil)
+}

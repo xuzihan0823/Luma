@@ -197,15 +197,7 @@ struct ScreenCaptureProvider: CaptureProvider {
                   let owner = original.owningApplication?.processID, owner != currentProcessID else {
                 throw CaptureError.unavailable("无法确认所选窗口，请重新选择。")
             }
-            let current = try await Self.fetchShareableContent()
-            guard let window = current.windows.first(where: {
-                $0.windowID == selectedID && $0.isOnScreen && $0.owningApplication?.processID == owner
-            }) else {
-                throw CaptureError.unavailable("所选窗口已经关闭或不可见。")
-            }
-            let captured = try await Self.captureWindow(window)
-            try Task.checkCancellation()
-            return try makeAsset(image: captured.image, mode: mode, scale: captured.scale)
+            return try await captureSelectedWindow(id: selectedID, owner: owner)
         }
 
         let screenInfo = await currentScreenInfo()
@@ -229,17 +221,37 @@ struct ScreenCaptureProvider: CaptureProvider {
         let screenFrame = screenInfo.frame == .zero
             ? CGRect(origin: .zero, size: captured.pointSize)
             : screenInfo.frame
-        let selection = try await SelectionOverlayController.select(
+        let selection = try await SelectionOverlayController.selectRegion(
             screenFrame: screenFrame, frozenImage: captured.image, showHint: showRegionHint()
         )
+        let rect: CGRect
+        switch selection {
+        case let .window(target):
+            return try await captureSelectedWindow(id: target.id, owner: target.owner)
+        case let .rectangle(selected):
+            rect = selected
+        }
         let mapper = PixelCoordinateMapper(pointSize: screenFrame.size, scale: captured.scale)
-        let pixelRect = mapper.pixelRect(for: selection)
+        let pixelRect = mapper.pixelRect(for: rect)
 
         guard let cropped = captured.image.cropping(to: pixelRect) else {
             throw CaptureError.unavailable("选区超出屏幕范围。")
         }
         let materialized = try materialize(cropped)
         return try makeAsset(image: materialized, mode: mode, scale: captured.scale)
+    }
+
+    private func captureSelectedWindow(id: CGWindowID, owner: pid_t) async throws -> CaptureAsset {
+        let current = try await Self.fetchShareableContent()
+        guard owner != ProcessInfo.processInfo.processIdentifier,
+              let window = current.windows.first(where: {
+                  $0.windowID == id && $0.isOnScreen && $0.owningApplication?.processID == owner
+              }) else {
+            throw CaptureError.unavailable("所选窗口已经关闭或不可见。")
+        }
+        let captured = try await Self.captureWindow(window)
+        try Task.checkCancellation()
+        return try makeAsset(image: captured.image, mode: .window, scale: captured.scale)
     }
 
     static func shouldRetryDisplayCapture(after error: Error) -> Bool {

@@ -52,18 +52,30 @@ func refreshOverlayCrosshair(on panel: NSPanel) {
     }
 }
 
+enum RegionSelection: Sendable, Equatable {
+    case rectangle(CGRect)
+    case window(RegionWindowTarget)
+}
+
 @MainActor
 final class SelectionOverlayController: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
     private weak var overlayView: SelectionOverlayView?
-    private var continuation: CheckedContinuation<CGRect, Error>?
+    private var continuation: CheckedContinuation<RegionSelection, Error>?
+    private var windowTask: Task<Void, Never>?
     private var didPushCrosshairCursor = false
     private var observers: [NSObjectProtocol] = []
     private let escapeMonitor = OverlayEscapeMonitor()
 
-    static func select(screenFrame: CGRect, frozenImage: CGImage? = nil, showHint: Bool = false) async throws -> CGRect {
-        let controller = SelectionOverlayController()
-        return try await controller.present(screenFrame: screenFrame, frozenImage: frozenImage, showHint: showHint)
+    // Long capture and recording use transparent overlays and always require a rectangle.
+    static func select(screenFrame: CGRect) async throws -> CGRect {
+        let result = try await SelectionOverlayController().present(screenFrame: screenFrame, frozenImage: nil, showHint: false)
+        guard case let .rectangle(rect) = result else { throw CaptureError.cancelled }
+        return rect
+    }
+
+    static func selectRegion(screenFrame: CGRect, frozenImage: CGImage, showHint: Bool) async throws -> RegionSelection {
+        try await SelectionOverlayController().present(screenFrame: screenFrame, frozenImage: frozenImage, showHint: showHint)
     }
 
     static func makeOverlayPanel(contentRect: CGRect) -> NSPanel {
@@ -87,8 +99,8 @@ final class SelectionOverlayController: NSObject, NSWindowDelegate {
         return panel
     }
 
-    private func present(screenFrame: CGRect, frozenImage: CGImage?, showHint: Bool) async throws -> CGRect {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CGRect, Error>) in
+    private func present(screenFrame: CGRect, frozenImage: CGImage?, showHint: Bool) async throws -> RegionSelection {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<RegionSelection, Error>) in
             self.continuation = continuation
 
             let panel = Self.makeOverlayPanel(contentRect: screenFrame)
@@ -97,8 +109,8 @@ final class SelectionOverlayController: NSObject, NSWindowDelegate {
             let view = SelectionOverlayView(frame: CGRect(origin: .zero, size: screenFrame.size))
             view.frozenImage = frozenImage
             if showHint { view.showGuideHint() }
-            view.onComplete = { [weak self] rect in
-                self?.finish(with: rect)
+            view.onComplete = { [weak self] selection in
+                self?.finish(with: selection)
             }
             view.onCancel = { [weak self] in
                 self?.finish(with: CaptureError.cancelled)
@@ -118,6 +130,16 @@ final class SelectionOverlayController: NSObject, NSWindowDelegate {
             applyCrosshairCursor()
 
             refreshOverlayCrosshair(on: panel)
+
+            // The frozen overlay is usable even when WindowServer is slow or returns no windows.
+            if frozenImage != nil {
+                windowTask = Task { [weak view] in
+                    guard !Task.isCancelled, let primaryMaxY = NSScreen.screens.first?.frame.maxY else { return }
+                    let targets = await RegionWindowTarget.load(screen: screenFrame, primaryMaxY: primaryMaxY)
+                    guard !Task.isCancelled, let view, let panel = view.window else { return }
+                    view.installWindowTargets(targets, at: panel.mouseLocationOutsideOfEventStream)
+                }
+            }
         }
     }
 
@@ -145,16 +167,11 @@ final class SelectionOverlayController: NSObject, NSWindowDelegate {
         NSCursor.crosshair.set()
     }
 
-    private func finish(with rect: CGRect) {
+    private func finish(with selection: RegionSelection) {
         guard let continuation else { return }
         self.continuation = nil
         hidePanel()
-
-        guard rect.width >= 2, rect.height >= 2 else {
-            continuation.resume(throwing: CaptureError.cancelled)
-            return
-        }
-        continuation.resume(returning: rect)
+        continuation.resume(returning: selection)
     }
 
     private func finish(with error: Error) {
@@ -169,6 +186,8 @@ final class SelectionOverlayController: NSObject, NSWindowDelegate {
     }
 
     private func hidePanel() {
+        windowTask?.cancel()
+        windowTask = nil
         escapeMonitor.stop()
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
@@ -201,9 +220,11 @@ final class SelectionOverlayView: NSView {
     var hasVisibleFrozenImage: Bool {
         frozenLayer.isHidden == false && frozenLayer.contents != nil
     }
-    var onComplete: ((CGRect) -> Void)?
+    var onComplete: ((RegionSelection) -> Void)?
     var onCancel: (() -> Void)?
 
+    private var windowTargets: [RegionWindowTarget] = []
+    private(set) var hoveredWindow: RegionWindowTarget?
     private var startPoint: CGPoint?
     private var selection = CGRect.zero
 
@@ -214,7 +235,7 @@ final class SelectionOverlayView: NSView {
     private(set) var guideHint: NSView?
 
     func showGuideHint() {
-        let label = NSTextField(labelWithString: "2 / 4     拖动鼠标框选，松开完成截图     Esc 取消")
+        let label = NSTextField(labelWithString: "2 / 4     单击截取窗口，拖动自由框选     Esc 取消")
         label.font = .systemFont(ofSize: 14, weight: .medium)
         label.sizeToFit()
         let size = CGSize(width: label.frame.width + 44, height: label.frame.height + 24)
@@ -393,12 +414,32 @@ final class SelectionOverlayView: NSView {
         NSCursor.crosshair.set()
     }
 
+    func installWindowTargets(_ targets: [RegionWindowTarget], at point: CGPoint) {
+        guard frozenImage != nil, startPoint == nil else { return }
+        windowTargets = targets
+        highlightWindow(at: point)
+    }
+
+    private func highlightWindow(at point: CGPoint?) {
+        guard startPoint == nil, !windowTargets.isEmpty else { return }
+        let target = point.flatMap { position in windowTargets.first { $0.frame.contains(position) } }
+        guard target != hoveredWindow else { return }
+        hoveredWindow = target
+        selection = target?.frame ?? .zero
+        updateSelectionLayers()
+    }
+
     override func mouseEntered(with event: NSEvent) {
-        NSCursor.crosshair.set()
+        mouseMoved(with: event)
     }
 
     override func mouseMoved(with event: NSEvent) {
         NSCursor.crosshair.set()
+        highlightWindow(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        highlightWindow(at: nil)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -421,30 +462,47 @@ final class SelectionOverlayView: NSView {
         guideHint?.removeFromSuperview()
         guideHint = nil
         NSCursor.crosshair.set()
-        startPoint = convert(event.locationInWindow, from: nil)
-        selection = .zero
-        updateSelectionLayers()
+        let point = convert(event.locationInWindow, from: nil)
+        highlightWindow(at: point)
+        startPoint = point
     }
 
     override func mouseDragged(with event: NSEvent) {
         NSCursor.crosshair.set()
+        updateDrag(to: convert(event.locationInWindow, from: nil))
+    }
+
+    private func updateDrag(to current: CGPoint) {
         guard let startPoint else { return }
-        let current = convert(event.locationInWindow, from: nil)
-        selection = CGRect(
+        if hoveredWindow != nil {
+            // Tolerate a small amount of click jitter. Once dragging, never re-snap on release.
+            guard max(abs(current.x - startPoint.x), abs(current.y - startPoint.y)) >= 3 else { return }
+            hoveredWindow = nil
+        }
+        let rect = CGRect(
             x: min(startPoint.x, current.x),
             y: min(startPoint.y, current.y),
             width: abs(current.x - startPoint.x),
             height: abs(current.y - startPoint.y)
         ).intersection(bounds)
+        guard rect != selection else { return }
+        selection = rect
         updateSelectionLayers()
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard startPoint != nil else { return }
+        if frozenImage != nil { updateDrag(to: convert(event.locationInWindow, from: nil)) }
+        startPoint = nil
+        if let hoveredWindow {
+            onComplete?(.window(hoveredWindow))
+            return
+        }
         guard selection.width >= 2, selection.height >= 2 else {
             onCancel?()
             return
         }
-        onComplete?(selection)
+        onComplete?(.rectangle(selection))
     }
 
     override func keyDown(with event: NSEvent) {
