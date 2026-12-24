@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The menu and the settings window use the same committed selection.
 /// Zero is the existing on-disk value for keeping captures indefinitely.
 @MainActor
 final class HistoryRetention: ObservableObject {
