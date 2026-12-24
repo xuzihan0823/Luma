@@ -993,6 +993,8 @@ private struct TranslationSettingsTabView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 presetButton("OpenAI", baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini")
+                presetButton("Gemini", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
+                             model: "models/gemini-3.1-flash-lite")
                 presetButton("DeepSeek", baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat")
                 presetButton("OpenRouter", baseURL: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini")
                 presetButton("本地 Ollama", baseURL: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b")
