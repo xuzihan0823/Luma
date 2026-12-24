@@ -1,0 +1,4 @@
+module CShotStitch {
+    header "LumaStitch.h"
+    export *
+}

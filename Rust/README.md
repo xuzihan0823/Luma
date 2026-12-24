@@ -1,0 +1,23 @@
+# Luma 长截图引擎
+
+`vendor/shot-stitch` 和 `vendor/shot-image` 来自 [Mark Shot 0.2.10](https://github.com/jswysnemc/mark-shot/tree/6500e216d4b81b9e8dd7d55cea08ec1a91a53c50/crates)，上游提交为 `6500e216d4b81b9e8dd7d55cea08ec1a91a53c50`。两库采用 [MIT 许可证](vendor/LICENSE-MIT)。打包时将版权声明放入 Luma.app/Contents/Resources。依赖仅使用本地路径。
+
+## 集成边界
+
+- `src/lib.rs` 将 Swift 采集的预乘 RGBA 转为原生 ARGB。C 头文件在 `Sources/CShotStitch/include`。Swift 的 StitchSession actor 串行持有一个不透明句柄。输入与输出缓冲区只在一次调用内借用。
+- 每帧开始时，调用者传入最后一次被 UI 接受的版本号。若上一帧因暂停、取消或完成未被 UI 采纳，下次取帧或导出会先回滚。重置和切换方向会创建独立会话。每个会话只支持撤销最近一次推帧。
+- `shot-stitch/src/session.rs`、`lib.rs` 和 `long_image.rs` 增加了单步检查点与长度预算。检查点保存元数据和本次可能覆盖的一个视口，避免每帧复制整幅长图。更新上游时需要复核首帧替换、顶部插入、底部追加和已知位置修复这四处像素写入范围。
+- `shot-stitch/src/algorithm.rs` 增加了周期性列表的歧义保护。两个间距大于 6 像素、评分相近且都能逐行解释重叠内容的位移会被拒绝。相同位移的重复候选不算冲突。
+- 预览和导出均读取带首尾还原的 StitchedView。Swift 生成小图供原生侧栏使用，完成时输出全分辨率 CGImage，沿用现有 PNG、贴图、OCR 和翻译链路。连续两帧确认同一微小边缘位移时，完成操作会用最后一帧触发引擎的静止补齐，并核对增长量和方向。
+
+## 在仓库根目录验证
+
+```bash
+./build-stitch.sh
+swift build
+swift test
+cargo test --manifest-path Rust/Cargo.toml --workspace --locked --offline --release --target-dir .build/stitch
+Tests/LongCaptureReplay/run.sh
+```
+
+最后一项用上游合成画面生成器回放 11 组共 1,043 帧，通过标准输入传给实际的 Swift 处理器。依次覆盖普通网页、固定栏与 Dock、半透明面板和按钮、快速滚动的半透明面板和按钮、固定列表、多栏聊天、整屏网页、视频、单加面板、单加按钮、仅固定顶栏。测试核对成图高度、拒绝帧和正文像素。正文剔除上下各一屏与视频播放区。第 4 组沿用上游的 64 像素容差，其余要求零差异。差异为 -1 表示成图不足以覆盖检查范围。耗时列统计单帧处理与缩略图生成，不含系统采集、窗口绘制和最终文件写入。

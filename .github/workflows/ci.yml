@@ -13,6 +13,10 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+      - name: Build and test the Rust stitcher
+        run: |
+          ./build-stitch.sh
+          cargo test --manifest-path Rust/Cargo.toml --locked --offline --workspace --release --target-dir .build/stitch
       - name: Build
         run: swift build
       - name: Test

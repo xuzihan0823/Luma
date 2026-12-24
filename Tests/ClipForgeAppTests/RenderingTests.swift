@@ -135,27 +135,26 @@ private func pixel(_ image: CGImage, x: Int, y: Int) throws -> [UInt8] {
     #expect(try pixel(live, x: 25, y: 20)[3] == 0)
 }
 
-@Test("Tall narrow previews cover both ends of the full image", arguments: [80, 81, 200])
-func tallPreview(sliceCount: Int) throws {
-    let ctx = try canvas(64, 1000)
+@Test("Tall narrow previews cover both ends of the full image", arguments: [80_000, 81_000, 200_000])
+func tallPreview(height: Int) async throws {
+    let ctx = try canvas(8, height)
     ctx.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
-    ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 1000))
-    let first = try #require(ctx.makeImage())
+    ctx.fill(CGRect(x: 0, y: height - 1000, width: 8, height: 1000))
     ctx.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
-    ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 1000))
-    let last = try #require(ctx.makeImage())
-    let result = try LongCaptureImageProcessor.makePreview(slices: [first] + Array(repeating: last, count: sliceCount - 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 1000))
+    let update = try await LongCaptureProcessor().begin(image: #require(ctx.makeImage()), scale: 1)
+    let result = try #require(update.preview)
     #expect(result.height <= 8192)
     #expect(try pixel(result, x: 0, y: 0)[0] > 240)
     #expect(try pixel(result, x: 0, y: result.height - 1)[2] > 240)
 }
 
-@Test("Long capture checks the memory budget before allocating a composite")
-func longCaptureBudget() throws {
-    let image = try #require(try canvas(3840, 100).makeImage())
-    let count = LongCaptureLimits.heightLimit(width: image.width) / image.height + 1
-    let slices = Array(repeating: image, count: count)
-    #expect(throws: CaptureError.self) { try LongCaptureImageProcessor.stitch(slices: slices) }
+@Test("Long capture checks the height limit before importing a seed")
+func longCaptureBudget() async throws {
+    let image = try #require(try canvas(8, LongCaptureLimits.maxOutputHeight + 1).makeImage())
+    await #expect(throws: CaptureError.self) {
+        try await LongCaptureProcessor().begin(image: image, scale: 1)
+    }
 }
 
 @Test("Revisiting and extending both ends preserves every pixel including fixed header and footer")
@@ -186,4 +185,91 @@ func scrollingComposite() async throws {
     let actualData = try #require(actual.dataProvider?.data as Data?)
     let expectedData = try #require(expected.dataProvider?.data as Data?)
     #expect(actualData.elementsEqual(expectedData))
+}
+
+private func scrollingFrame(_ offset: Int, horizontal: Bool = false, length: Int = 320, tooltip: Bool = false) throws -> CGImage {
+    let ctx = try canvas(horizontal ? length : 128, horizontal ? 128 : length)
+    let bytes = try #require(ctx.data).assumingMemoryBound(to: UInt8.self)
+    for y in 0..<ctx.height {
+        for x in 0..<ctx.width {
+            let row = UInt32(offset + (horizontal ? x : y))
+            let column = UInt32(horizontal ? y : x)
+            let a = row &* 2_654_435_761
+            let color = ((a << 7) | (a >> 25)) ^ (column &* 2_246_822_519)
+            let i = y * ctx.bytesPerRow + x * 4
+            bytes[i] = UInt8(truncatingIfNeeded: color)
+            bytes[i + 1] = UInt8(truncatingIfNeeded: color >> 8)
+            bytes[i + 2] = UInt8(truncatingIfNeeded: color >> 16)
+            bytes[i + 3] = 255
+        }
+    }
+    if tooltip {
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 8, y: 2, width: 60, height: 8))
+    }
+    return try #require(ctx.makeImage())
+}
+
+@Test("Rust stitcher preserves RGBA, scale and viewport on either axis", arguments: [false, true])
+func nativeStitchAxis(horizontal: Bool) async throws {
+    let processor = LongCaptureProcessor()
+    var update = try await processor.begin(image: scrollingFrame(100, horizontal: horizontal), scale: 2, horizontal: horizontal)
+    for offset in [160, 120, 60, 120, 200] {
+        update = try await processor.sample(scrollingFrame(offset, horizontal: horizontal), previous: update.canvas)
+        #expect(update.motion == .moved)
+    }
+    #expect(update.canvas.length == 460)
+    #expect(update.canvas.scale == 2)
+    #expect(update.canvas.viewport.end == 1)
+    let actual = try await processor.finish(update.canvas)
+    let expected = try scrollingFrame(60, horizontal: horizontal, length: 460)
+    #expect(actual.width == expected.width && actual.height == expected.height)
+    #expect((actual.dataProvider?.data as Data?) == (expected.dataProvider?.data as Data?))
+}
+
+@Test("Pause and completion discard uncommitted appends and prepends, reset keeps a separate session")
+func stagedFrameRollback() async throws {
+    let processor = LongCaptureProcessor()
+    let image = try scrollingFrame(100)
+    let seed = try await processor.begin(image: image, scale: 2)
+    let discarded = try await processor.sample(scrollingFrame(160), previous: seed.canvas)
+    #expect(discarded.canvas.height == 380)
+    let resumed = try await processor.sample(scrollingFrame(60), previous: seed.canvas)
+    #expect(resumed.canvas.height == 360)
+    let reset = try await processor.begin(image: scrollingFrame(400), scale: 1)
+    let saved = try await processor.finish(seed.canvas)
+    #expect((saved.dataProvider?.data as Data?) == (image.dataProvider?.data as Data?))
+    await #expect(throws: CaptureError.self) { try await processor.finish(resumed.canvas) }
+    let fresh = try await processor.finish(reset.canvas)
+    let expected = try scrollingFrame(400)
+    #expect((fresh.dataProvider?.data as Data?) == (expected.dataProvider?.data as Data?))
+}
+
+@Test("Invalid frames and cancelled samples keep the accepted image available")
+func interruptedStitch() async throws {
+    let processor = LongCaptureProcessor()
+    let seed = try await processor.begin(image: scrollingFrame(100), scale: 1)
+    await #expect(throws: CaptureError.self) {
+        try await processor.sample(scrollingFrame(150, length: 321), previous: seed.canvas)
+    }
+    let task = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        return try await processor.sample(scrollingFrame(150), previous: seed.canvas)
+    }
+    await #expect(throws: CancellationError.self) { try await task.value }
+    let output = try await processor.finish(seed.canvas)
+    #expect(output.height == 320)
+}
+
+@Test("A changing tooltip cannot prevent exporting a confirmed three-pixel tail")
+func confirmedScrollTail() async throws {
+    let processor = LongCaptureProcessor()
+    let seed = try await processor.begin(image: scrollingFrame(100), scale: 1)
+    let body = try await processor.sample(scrollingFrame(160), previous: seed.canvas)
+    let first = try await processor.sample(scrollingFrame(163, tooltip: true), previous: body.canvas)
+    let second = try await processor.sample(scrollingFrame(163), previous: first.canvas)
+    let result = try await processor.finish(second.canvas)
+    #expect(result.height == 383)
+    let expected = try scrollingFrame(100, length: 383)
+    #expect((result.dataProvider?.data as Data?) == (expected.dataProvider?.data as Data?))
 }

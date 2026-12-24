@@ -10,6 +10,7 @@ CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 # otherwise record the deployment target for both versions.
 MIN_OS="$(plutil -extract LSMinimumSystemVersion raw -o - "$ROOT/Packaging/Info.plist")"
 SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+"$ROOT/build-stitch.sh"
 swift build -c release --package-path "$ROOT" --build-path "$BUILD_PATH" \
   -Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_OS" -Xlinker "$SDK_VERSION"
 PRODUCTS="$(swift build -c release --package-path "$ROOT" --build-path "$BUILD_PATH" --show-bin-path)"
@@ -22,6 +23,7 @@ cp "$ROOT/Packaging/Info.plist" "$APP/Contents/Info.plist"
 if [[ -f "$ROOT/Packaging/AppIcon.icns" ]]; then
   cp "$ROOT/Packaging/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi
+cp "$ROOT/Rust/vendor/LICENSE-MIT" "$APP/Contents/Resources/Mark-Shot-LICENSE-MIT.txt"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 chmod +x "$APP/Contents/MacOS/ClipForge"
 

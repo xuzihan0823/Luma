@@ -1,0 +1,21 @@
+[workspace]
+members = ["vendor/shot-image", "vendor/shot-stitch"]
+resolver = "3"
+
+[package]
+name = "luma-stitch"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+shot-image = { path = "vendor/shot-image" }
+shot-stitch = { path = "vendor/shot-stitch" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

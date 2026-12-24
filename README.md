@@ -27,8 +27,8 @@
 - `Sources/ClipForgeCore/PixelCoordinateMapper.swift` 处理 Retina 选区到像素坐标的转换。
 - `Sources/ClipForgeApp/WindowSelectionOverlay.swift` 提供窗口高亮和点击选择。
 - `Sources/ClipForgeApp/ManualLongCaptureController.swift` 提供固定选区外边框高亮、侧边实时缩略图与长度预览、上下滚动自动拼接以及复制/保存/贴纸/OCR 一键完成流程。
-- `Sources/ClipForgeCore/LongCaptureStitcher.swift` 实现双向像素级粗精重叠匹配器与虚拟视口防重复拼接状态机。
-- `Sources/ClipForgeApp/ImageOverlapDetector.swift` 封装 CGImage 签名提取、上下新区域裁剪、缩略图生成与最终全分辨率拼接。
+- `Sources/ClipForgeCore/LongCaptureStitcher.swift` 提供长图内存预算，并保留原 Swift 匹配基线。
+- `Sources/ClipForgeApp/ImageOverlapDetector.swift` 通过 C 接口调用 [Rust 拼接引擎](Rust/README.md)，生成缩略图和全分辨率结果。
 - `Sources/ClipForgeApp/CaptureResultToolbar.swift` 在每次截图完成后提供复制、保存、贴纸和 OCR 操作。
 - `Sources/ClipForgeCore/RedactionModels.swift` 定义 Top-Left 归一化坐标、非破坏性遮蔽文档、样式与来源。
 - `Sources/ClipForgeCore/SensitiveTextDetector.swift` 在本地识别手机号、邮箱、证件号、银行卡、网络地址和常见密钥。
@@ -41,36 +41,37 @@
 ## 验证
 
 ```bash
+./build-stitch.sh
 swift build
 swift test
 ```
 
-项目要求 macOS 14 或更高版本，以及 Swift 6 工具链。CI 使用 GitHub Actions 的 `macos-14` runner 执行同样的 `swift build` 和 `swift test` 命令。
+项目要求 macOS 14 或更高版本、Swift 6 和支持 Rust 2024 及 let chains 的稳定版 Rust 工具链（建议 1.95 或更新）。首次构建、清理 .build 或修改 Rust 源码后，需先执行 `./build-stitch.sh` 离线生成当前架构的静态库。CI 和打包脚本已包含此步骤。最终应用运行时无需安装 Rust。
 
-首次开发时可以直接运行 `swift build`。本地测试会使用隔离的临时 AssetStore 目录，不会污染用户的 Application Support 数据。
+长截图对照测试使用 `Tests/LongCaptureReplay/run.sh`，详见 [长截图引擎说明](Rust/README.md)。
 
 ## 打包和权限
 
-使用 `./build-app.sh` 生成并签名 `ClipForge.app`。脚本默认使用 ad-hoc 签名。需要签名身份时通过 `CODESIGN_IDENTITY` 传入，需要不同构建目录时通过 `BUILD_PATH` 传入。仓库不包含 Developer ID、证书或公证凭据。
+使用 `./build-app.sh` 生成并签名 `Luma.app`。脚本默认使用 ad-hoc 签名。需要签名身份时通过 `CODESIGN_IDENTITY` 传入，需要不同构建目录时通过 `BUILD_PATH` 传入。仓库不包含 Developer ID、证书或公证凭据。
 
 应用是菜单栏应用，首次启动时会显示屏幕录制权限引导。引导会先说明权限用途，再由你点击“打开系统设置”触发系统请求并打开权限页面。这个权限用于读取屏幕内容并生成截图，截图保存在本机。
 
-在系统设置中，请打开“隐私与安全性”里的“屏幕录制”或名称相近的项目。如果列表中没有 ClipForge，请点击“+”并选择当前的 `ClipForge.app`。完成后回到引导窗口，点击“重新检查权限”。窗口获得焦点或应用从后台回到前台时也会自动刷新状态。部分 macOS 版本在刚授权后需要重新启动应用。
+在系统设置中，请打开“隐私与安全性”里的“屏幕录制”或名称相近的项目。如果列表中没有 ClipForge，请点击“+”并选择当前的 `Luma.app`。完成后回到引导窗口，点击“重新检查权限”。窗口获得焦点或应用从后台回到前台时也会自动刷新状态。部分 macOS 版本在刚授权后需要重新启动应用。
 
 以后可以从菜单栏的“屏幕录制权限设置…”再次打开引导。ClipForge 只申请屏幕录制权限，不申请辅助功能、输入监控、摄像头或麦克风权限。自动滚动长截图尚未实现，因此暂时不申请辅助功能权限。
 
 ## 当前边界
 
-- 滚动长截图支持框选区域后在蓝框内上下滚动自动实时拼接，并在侧边预览当前长度与视口位置，输出高度上限 200000 像素。
-- 重叠匹配采用排除右侧滚动条区域的双向粗精像素级搜索，并由虚拟视口状态机防止静止或来回滚动产生重复拼接。
+- 长截图默认纵向拼接。开始滚动前，可点击原生预览侧栏顶部的双箭头切换横向或纵向。开始增长后方向锁定，重置后可切换。
+- 拼接器支持双向延展、历史位置重访、固定栏检测和浮层修复。出现匹配警告时请缓慢滚回上一位置。
 - 系统翻译入口按当前 SDK 的 TranslationSession 可用性运行。当前 SDK 标注为 macOS 26+，较低系统仍可使用 OCR、复制或切换到第三方翻译服务。
 - 翻译支持 Apple `TranslationSession` 以及 OpenAI 兼容接口、DeepL、Google Translate 适配器。可在菜单栏「设置…（⌘,）」的「翻译」标签页中配置服务商、API Key（加密存于 macOS 钥匙串）与默认语言，并支持「测试翻译」。
 - 智能模糊支持马赛克、高斯模糊、毛玻璃和纯色遮蔽，编辑文档带撤销/重做，超大图导出按局部裁剪处理以避开 Metal 纹理上限。
-- 当前工程已经具备 MVP 功能闭环。后续增强方向是 Instruments 性能基线、更多语言和 Rust 算法后端。
+- 当前工程已经具备 MVP 功能闭环。后续增强方向是 Instruments 性能基线、更多语言和长图性能优化。
 
 ## 发布和已知限制
 
 - 当前构建使用 ad-hoc 签名，未配置正式 Developer ID 签名和 Apple 公证流程。正式发布前需要由项目维护者决定签名身份、团队配置和公证凭据管理方式。
 - 项目目前没有许可证文件。许可证待项目维护者决定，发布到 GitHub 前请补充许可证。
-- 长截图需要用户手动滚动，单次最多 30 帧，输出高度最多 200000 像素。
+- 长截图需要用户手动滚动，无固定帧数上限。滚动方向长度最多 200000 像素，并受位图内存预算约束。
 - 资产索引和文件默认保存在 `~/Library/Application Support/ClipForge/Assets`。应用删除资产时会同时删除由 AssetStore 托管的图片文件。

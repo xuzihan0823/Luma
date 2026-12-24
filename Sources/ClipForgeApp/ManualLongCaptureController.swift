@@ -20,7 +20,7 @@ struct LongCaptureOutcome {
 
 @MainActor
 final class ManualLongCaptureController: NSObject, NSWindowDelegate {
-    private let pollIntervalNanoseconds: UInt64 = 160_000_000
+    private var lastMovement = ContinuousClock.now
 
     private var borderPanel: NSPanel?
     private var borderView: LongCaptureBorderView?
@@ -83,10 +83,13 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
 
     // MARK: - Canvas State
 
-    private func initializeCanvas(_ capture: @MainActor () async throws -> (image: CGImage, scale: Double)) async throws {
+    private func initializeCanvas(
+        _ capture: @MainActor () async throws -> (image: CGImage, scale: Double),
+        horizontal: Bool = false
+    ) async throws {
         try Task.checkCancellation()
         let frame = try await capture()
-        let initial = try await processor.begin(image: frame.image, scale: frame.scale)
+        let initial = try await processor.begin(image: frame.image, scale: frame.scale, horizontal: horizontal)
         try Task.checkCancellation()
         canvas = initial.canvas
         consecutiveMismatches = 0
@@ -103,14 +106,15 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
     }
 
     private func updatePreview(_ update: LongCaptureProcessor.Update) {
-        let tracker = update.canvas.tracker
+        let canvas = update.canvas
         if let image = update.preview {
             viewModel.previewImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
         }
-        viewModel.pixelWidth = update.canvas.width
-        viewModel.pixelHeight = tracker.totalHeight
-        viewModel.lengthMultiplier = tracker.lengthMultiplier
-        let range = tracker.normalizedViewportRange
+        viewModel.horizontal = canvas.horizontal
+        viewModel.pixelWidth = canvas.width
+        viewModel.pixelHeight = canvas.height
+        viewModel.lengthMultiplier = canvas.lengthMultiplier
+        let range = canvas.viewport
         viewModel.viewportStart = range.start
         viewModel.viewportEnd = range.end
     }
@@ -119,11 +123,17 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
 
     private func startPollingLoop() {
         activeTask?.cancel()
+        lastMovement = .now
         activeTask = Task { @MainActor [weak self] in
+            var deadline = ContinuousClock.now
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: self?.pollIntervalNanoseconds ?? 160_000_000)
+                try? await Task.sleep(until: deadline, clock: .continuous)
                 guard let self, !Task.isCancelled, self.continuation != nil, !self.viewModel.isPaused else { break }
+                let start = ContinuousClock.now
                 await self.sampleAndStitchNextFrame()
+                // One frame in flight. Include capture and matching in the interval.
+                let active = start - self.lastMovement < .seconds(1) && self.viewModel.state != .warning
+                deadline = start + (active ? .milliseconds(50) : .milliseconds(160))
             }
         }
     }
@@ -153,22 +163,17 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
                     setStatus(.warning, "画面重复或滚动过快，请回滚到上一位置")
                 }
 
-            case .scrolledDown, .scrolledUp:
+            case .limitReached:
+                let limit = previous.maxLength
+                let reason = limit < LongCaptureLimits.maxOutputHeight ? "内存安全上限" : "长度上限"
+                setStatus(.warning, "下一帧将超出\(reason)（\(limit) px），可保存或复制当前结果", paused: true)
+
+            case .moved:
+                lastMovement = .now
                 consecutiveMismatches = 0
-                switch update.action {
-                case .none:
-                    break
-                case .appendBottom:
-                    viewModel.scrollEdge = .bottom
+                if update.canvas.length > previous.length {
+                    viewModel.scrollEdge = update.prepended ? .top : .bottom
                     viewModel.scrollPulse += 1
-                case .prependTop:
-                    viewModel.scrollEdge = .top
-                    viewModel.scrollPulse += 1
-                case .limitReached:
-                    let limit = previous.tracker.maxTotalHeight
-                    let reason = limit < LongCaptureLimits.maxOutputHeight ? "内存安全上限" : "高度上限"
-                    setStatus(.warning, "下一帧将超出\(reason)（\(limit) px），可保存或复制当前结果", paused: true)
-                    return
                 }
                 setStatus(.capturing)
                 updatePreview(update)
@@ -190,6 +195,11 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
         viewModel.onTogglePause = { [weak self] in
             self?.togglePause()
         }
+        viewModel.onToggleAxis = { [weak self] in
+            guard let self, let canvas = self.canvas, canvas.length == canvas.frameLength,
+                  !self.isResetting else { return }
+            self.resetCapture(toggleAxis: true)
+        }
         viewModel.onReset = { [weak self] in
             self?.resetCapture()
         }
@@ -210,18 +220,28 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func resetCapture() {
+    private func resetCapture(toggleAxis: Bool = false) {
         guard let captureFrame, continuation != nil, !isCompleting else { return }
+        let keepPaused = toggleAxis && viewModel.isPaused
         activeTask?.cancel()
         isResetting = true
         setStatus(.paused, "正在重新采集…", paused: true)
         activeTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled else { return }
             do {
-                try await self.initializeCanvas(captureFrame)
+                if toggleAxis, let canvas = self.canvas {
+                    let seed = try await self.processor.seedForAxisChange(canvas)
+                    try await self.initializeCanvas({ (seed, canvas.scale) }, horizontal: !canvas.horizontal)
+                } else {
+                    try await self.initializeCanvas(captureFrame, horizontal: self.viewModel.horizontal)
+                }
                 guard !Task.isCancelled else { return }
                 self.isResetting = false
-                self.startPollingLoop()
+                if keepPaused {
+                    self.setStatus(.paused, "已暂停拼接", paused: true)
+                } else {
+                    self.startPollingLoop()
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isResetting = false
@@ -535,6 +555,7 @@ private final class LongCapturePreviewViewModel: ObservableObject {
     }
 
     @Published var previewImage: NSImage?
+    @Published var horizontal = false
     @Published var pixelWidth: Int = 0
     @Published var pixelHeight: Int = 0
     @Published var lengthMultiplier: Double = 1.0
@@ -549,6 +570,7 @@ private final class LongCapturePreviewViewModel: ObservableObject {
 
     var onAction: ((LongCaptureCompletionAction) -> Void)?
     var onTogglePause: (() -> Void)?
+    var onToggleAxis: (() -> Void)?
     var onReset: (() -> Void)?
     var onCancel: (() -> Void)?
 }
@@ -595,9 +617,19 @@ private struct LongCaptureSidePreviewView: View {
                 .fill(statusDotColor)
                 .frame(width: 6.5, height: 6.5)
 
-            Text("长截图")
+            Button {
+                viewModel.onToggleAxis?()
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: viewModel.horizontal ? "arrow.left.and.right" : "arrow.up.and.down")
+                    if !viewModel.compactButtons { Text("长截图") }
+                }
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary.opacity(0.85))
+            }
+            .buttonStyle(.plain)
+            .disabled(viewModel.lengthMultiplier > 1)
+            .accessibilityLabel(viewModel.horizontal ? "横向长截图" : "纵向长截图")
+            .help(viewModel.lengthMultiplier > 1 ? "重置后可切换拼接方向" : "切换横向或纵向拼接")
 
             Text("·")
                 .font(.system(size: 12))
@@ -609,7 +641,7 @@ private struct LongCaptureSidePreviewView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
 
-            if viewModel.lengthMultiplier > 1.05 {
+            if !viewModel.compactButtons && viewModel.lengthMultiplier > 1.05 {
                 Text(String(format: "%.1f×", viewModel.lengthMultiplier))
                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
                     .monospacedDigit()
@@ -678,57 +710,52 @@ private struct LongCaptureSidePreviewView: View {
         .frame(height: 24)
     }
 
+    private func viewportOverlay(horizontal: Bool) -> some View {
+        GeometryReader { geo in
+            let span = horizontal ? geo.size.width : geo.size.height
+            let offset = span * viewModel.viewportStart
+            let length = max(10, span * (viewModel.viewportEnd - viewModel.viewportStart))
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.55 : 0.85), lineWidth: 1.5)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.08)))
+                .frame(width: horizontal ? length : geo.size.width, height: horizontal ? geo.size.height : length)
+                .offset(x: horizontal ? offset : 0, y: horizontal ? 0 : offset)
+        }
+    }
+
     private var imagePreviewStage: some View {
         ZStack(alignment: .bottom) {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(colorScheme == .dark ? Color.black.opacity(0.20) : Color.black.opacity(0.035))
 
             ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(spacing: 0) {
-                        Color.clear
-                            .frame(height: 1)
-                            .id("long-preview-top")
-
+                let horizontal = viewModel.horizontal
+                ScrollView(horizontal ? .horizontal : .vertical, showsIndicators: true) {
+                    let layout = horizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+                    layout {
+                        Color.clear.frame(width: 1, height: 1).id("long-preview-top")
                         if let image = viewModel.previewImage {
                             Image(nsImage: image)
                                 .resizable()
                                 .interpolation(.high)
                                 .aspectRatio(contentMode: .fit)
-                                .frame(maxWidth: .infinity)
+                                .frame(maxWidth: horizontal ? nil : .infinity, maxHeight: horizontal ? .infinity : nil)
                                 .overlay {
                                     if viewModel.lengthMultiplier > 1.05 {
-                                        GeometryReader { geo in
-                                            let topOffset = geo.size.height * viewModel.viewportStart
-                                            let bandHeight = max(10, geo.size.height * (viewModel.viewportEnd - viewModel.viewportStart))
-                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                                .strokeBorder(
-                                                    Color.white.opacity(colorScheme == .dark ? 0.55 : 0.85),
-                                                    lineWidth: 1.5
-                                                )
-                                                .background(
-                                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                                        .fill(Color.white.opacity(colorScheme == .dark ? 0.06 : 0.10))
-                                                )
-                                                .frame(width: geo.size.width, height: bandHeight)
-                                                .offset(y: topOffset)
-                                        }
+                                        viewportOverlay(horizontal: horizontal)
                                     }
                                 }
                                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                                 .padding(4)
                         }
-
-                        Color.clear
-                            .frame(height: 1)
-                            .id("long-preview-bottom")
+                        Color.clear.frame(width: 1, height: 1).id("long-preview-bottom")
                     }
                 }
                 .onChange(of: viewModel.scrollPulse) { _, _ in
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo(
                             viewModel.scrollEdge == .bottom ? "long-preview-bottom" : "long-preview-top",
-                            anchor: viewModel.scrollEdge == .bottom ? .bottom : .top
+                            anchor: viewModel.scrollEdge == .bottom ? (horizontal ? .trailing : .bottom) : (horizontal ? .leading : .top)
                         )
                     }
                 }
@@ -747,7 +774,7 @@ private struct LongCaptureSidePreviewView: View {
                     .padding(.bottom, 8)
                     .allowsHitTesting(false)
             } else if viewModel.lengthMultiplier <= 1.02 {
-                Text("在蓝框内缓慢上下滚动即可拼接")
+                Text(viewModel.horizontal ? "在蓝框内左右滚动即可拼接" : "在蓝框内上下滚动即可拼接")
                     .font(.system(size: 11, weight: .regular))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 10)
