@@ -1,0 +1,295 @@
+import AVFoundation
+import ClipForgeCore
+import ScreenCaptureKit
+
+enum RecordingSound: String, CaseIterable, Sendable {
+    case silent = "静音", system = "系统声音", mic = "麦克风", mixed = "系统声音与麦克风"
+    var systemEnabled: Bool { self == .system || self == .mixed }
+    var micEnabled: Bool { self == .mic || self == .mixed }
+}
+
+enum RecordingQuality: String, CaseIterable, Sendable {
+    case compact = "节省空间", balanced = "均衡", high = "高清"
+    var bitsPerPixel: Double {
+        switch self {
+        case .compact: 0.055
+        case .balanced: 0.105
+        case .high: 0.19
+        }
+    }
+}
+
+struct RecordingOptions: Sendable {
+    var fps = 30
+    var quality = RecordingQuality.balanced
+    var sound = RecordingSound.silent
+    var cursor = true
+    var countdown = 3
+}
+
+private let rate = RecordingAudioMixer.rate
+
+/// One converter per source so resampling state never crosses devices or pauses.
+private struct AudioSource {
+    private var converter: AVAudioConverter?
+    private var next: Double?
+    private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                                       sampleRate: Double(rate), channels: 2, interleaved: true)!
+
+    mutating func read(_ sample: CMSampleBuffer, time: Double, into mixer: inout RecordingAudioMixer) throws {
+        let invalid = CaptureError.unavailable("无法转换录制音频。")
+        guard let description = sample.formatDescription, sample.numSamples > 0 else { throw invalid }
+        let source = AVAudioFormat(cmAudioFormatDescription: description)
+        if converter?.inputFormat != source {
+            converter = AVAudioConverter(from: source, to: format)
+            converter?.primeMethod = .none
+            next = nil
+        }
+        let frames = AVAudioFrameCount(sample.numSamples)
+        guard source.sampleRate > 0, let converter,
+              let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: frames),
+              let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity:
+                AVAudioFrameCount(ceil(Double(frames) * Double(rate) / source.sampleRate)) + 32)
+        else { throw invalid }
+        input.frameLength = frames
+        guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sample, at: 0, frameCount: Int32(frames),
+                                                            into: input.mutableAudioBufferList) == noErr else { throw invalid }
+        var supplied = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, state in
+            if supplied { state.pointee = .noDataNow; return nil }
+            supplied = true
+            state.pointee = .haveData
+            return input
+        }
+        guard status != .error, let data = output.floatChannelData?[0] else { throw error ?? invalid as NSError }
+        let start = next.flatMap { abs($0 - time) < 0.001 ? $0 : nil } ?? time
+        try mixer.append(UnsafeBufferPointer(start: data, count: Int(output.frameLength) * 2), at: start)
+        next = start + Double(output.frameLength) / Double(rate)
+    }
+}
+
+/// SCStream and the macOS 14 microphone deliver on the same serial queue.
+/// After initialization all mutable state, including writer finalization, is queue-confined.
+final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
+    let queue = DispatchQueue(label: "com.clipforge.recording", qos: .userInitiated)
+    private let writer: AVAssetWriter
+    private let video: AVAssetWriterInput
+    private let pixels: AVAssetWriterInputPixelBufferAdaptor
+    private let audio: AVAssetWriterInput?
+    private let pcm = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                                    sampleRate: Double(rate), channels: 2, interleaved: true)!
+    private let options: RecordingOptions
+    private let onError: @Sendable (String) -> Void
+    private var timeline = RecordingTimeline()
+    private var mixer: RecordingAudioMixer
+    private var system = AudioSource()
+    private var mic = AudioSource()
+    private var lastImage: CVPixelBuffer?
+    private var lastTime = CMTime.invalid
+    private var active = false
+    private var failed = false
+    private var firstHost: Double?
+    private var lastSystem: Double?
+    private var lastMic: Double?
+
+    init(url: URL, width: Int, height: Int, options: RecordingOptions,
+         onError: @escaping @Sendable (String) -> Void) throws {
+        self.options = options
+        self.onError = onError
+        mixer = RecordingAudioMixer(mixed: options.sound == .mixed)
+        writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        writer.movieFragmentInterval = CMTime(seconds: 5, preferredTimescale: 600)
+        let bitrate = Double(width * height * options.fps) * options.quality.bitsPerPixel
+        let codec: AVVideoCodecType = max(width, height) > 4096 ? .hevc : .h264
+        video = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: max(256_000, Int(bitrate)),
+                AVVideoExpectedSourceFrameRateKey: options.fps,
+                AVVideoMaxKeyFrameIntervalKey: options.fps * 2,
+                AVVideoAllowFrameReorderingKey: false
+            ]
+        ])
+        video.expectsMediaDataInRealTime = true
+        pixels = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: nil)
+        guard writer.canAdd(video) else { throw CaptureError.unavailable("无法编码这个尺寸的画面。") }
+        writer.add(video)
+        if options.sound != .silent {
+            let track = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: rate,
+                AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 160_000
+            ])
+            track.expectsMediaDataInRealTime = true
+            guard writer.canAdd(track) else { throw CaptureError.unavailable("无法添加音轨。") }
+            writer.add(track)
+            audio = track
+        } else {
+            audio = nil
+        }
+        super.init()
+        guard writer.startWriting() else { throw failure }
+        writer.startSession(atSourceTime: .zero)
+    }
+
+    static var now: Double { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
+    private var failure: Error { writer.error ?? CaptureError.unavailable("视频写入失败，请检查磁盘空间。") }
+
+    func begin() {
+        queue.sync {
+            active = true
+            firstHost = Self.now
+            lastMic = nil
+            lastSystem = nil
+        }
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard active, !failed, sample.isValid, sample.dataReadiness == .ready else { return }
+        let host = sample.presentationTimeStamp.seconds
+        do {
+            if type == .screen {
+                guard let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+                    as? [[SCStreamFrameInfo: Any]])?.first,
+                      let raw = info[.status] as? Int, let status = SCFrameStatus(rawValue: raw),
+                      status == .complete || status == .started,
+                      let image = sample.imageBuffer else { return }
+                try appendVideo(image, host: host)
+            } else {
+                try appendAudio(sample, host: host, microphone: type != .audio)
+            }
+        } catch { fail(error) }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard active, !failed else { return }
+        do {
+            try appendAudio(sample, host: sample.presentationTimeStamp.seconds, microphone: true)
+        } catch { fail(error) }
+    }
+
+    private func fail(_ error: Error) {
+        guard !failed else { return }
+        failed = true
+        onError(error.localizedDescription)
+    }
+
+    func appendVideo(_ image: CVPixelBuffer, host: Double) throws {
+        guard writer.status == .writing else { throw failure }
+        guard video.isReadyForMoreMediaData, let position = timeline.video(at: host) else { return }
+        try write(image, seconds: position)
+    }
+
+    private func write(_ image: CVPixelBuffer, seconds: Double) throws {
+        let pts = CMTime(seconds: seconds, preferredTimescale: 60_000)
+        if lastTime.isValid && pts <= lastTime { return }
+        guard pixels.append(image, withPresentationTime: pts) else { throw failure }
+        lastImage = image
+        lastTime = pts
+    }
+
+    func appendAudio(_ sample: CMSampleBuffer, host: Double, microphone: Bool) throws {
+        guard let position = timeline.position(at: host), audio != nil else { return }
+        if microphone {
+            try mic.read(sample, time: position, into: &mixer)
+            lastMic = host
+        } else {
+            try system.read(sample, time: position, into: &mixer)
+            lastSystem = host
+        }
+        try drain(until: position, flush: false)
+    }
+
+    private func drain(until seconds: Double, flush: Bool) throws {
+        guard let audio else { return }
+        let format = pcm.formatDescription
+        try mixer.drain(until: seconds, flush: flush) { frame, samples in
+            guard audio.isReadyForMoreMediaData else { throw CaptureError.unavailable("音频编码速度不足。") }
+            var block: CMBlockBuffer?
+            let bytes = samples.count * MemoryLayout<Float>.stride
+            let invalid = CaptureError.unavailable("无法写入录制音频。")
+            guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: bytes,
+                blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: bytes,
+                flags: 0, blockBufferOut: &block) == noErr, let block else { throw invalid }
+            let copied = samples.withUnsafeBytes {
+                CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block,
+                                              offsetIntoDestination: 0, dataLength: bytes)
+            }
+            var buffer: CMSampleBuffer?
+            let pts = CMTime(value: Int64(frame), timescale: Int32(rate))
+            guard copied == noErr,
+                  CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil,
+                    dataBuffer: block, formatDescription: format, sampleCount: samples.count / 2,
+                    presentationTimeStamp: pts, packetDescriptions: nil, sampleBufferOut: &buffer) == noErr,
+                  let buffer, audio.append(buffer) else { throw invalid }
+        }
+    }
+
+    func tick() async -> Double {
+        await withCheckedContinuation { reply in
+            queue.async { [self] in
+                let now = Self.now
+                let value = timeline.position(at: now)
+                if active, !failed, let start = firstHost {
+                    // ScreenCaptureKit can stop sending images when nothing changes.
+                    // Keep the video timeline advancing alongside an active audio track.
+                    if let value, let lastImage, value - lastTime.seconds >= 1,
+                       video.isReadyForMoreMediaData, writer.status == .writing {
+                        do { try write(lastImage, seconds: value) } catch { fail(error) }
+                    }
+                    if writer.status == .failed { fail(failure) }
+                    else if value == nil && now - start > 8 { fail(CaptureError.unavailable("未收到录屏画面。")) }
+                    else if value != nil, options.sound.micEnabled, now - (lastMic ?? start) > 5 {
+                        fail(CaptureError.unavailable("未收到麦克风音频。"))
+                    } else if value != nil, options.sound.systemEnabled, now - (lastSystem ?? start) > 5 {
+                        fail(CaptureError.unavailable("未收到系统音频。"))
+                    }
+                }
+                reply.resume(returning: value ?? timeline.completed)
+            }
+        }
+    }
+
+    func pause(at host: Double) async throws -> Double {
+        try await withCheckedThrowingContinuation { reply in
+            queue.async { [self] in
+                active = false
+                timeline.pause(at: host)
+                defer {
+                    lastImage = nil
+                    mic = AudioSource()
+                    system = AudioSource()
+                }
+                do {
+                    if let lastImage, video.isReadyForMoreMediaData {
+                        try write(lastImage, seconds: timeline.completed)
+                    }
+                    try drain(until: timeline.completed, flush: true)
+                    reply.resume(returning: timeline.completed)
+                } catch { reply.resume(throwing: error) }
+            }
+        }
+    }
+
+    func finish() async throws {
+        try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
+            queue.async { [self] in
+                guard lastTime.isValid else {
+                    writer.cancelWriting()
+                    reply.resume(throwing: CaptureError.unavailable("没有录到有效画面。"))
+                    return
+                }
+                guard writer.status == .writing else { reply.resume(throwing: failure); return }
+                let end = CMTime(seconds: max(timeline.completed, lastTime.seconds + 1 / Double(options.fps)),
+                                 preferredTimescale: 60_000)
+                writer.endSession(atSourceTime: end)
+                video.markAsFinished()
+                audio?.markAsFinished()
+                writer.finishWriting { [self] in
+                    if writer.status == .completed { reply.resume() }
+                    else { reply.resume(throwing: failure) }
+                }
+            }
+        }
+    }
+}

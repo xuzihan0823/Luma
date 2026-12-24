@@ -185,17 +185,7 @@ struct ScreenCaptureProvider: CaptureProvider {
         if mode == .window {
             let shareableContent = try await Self.fetchShareableContent()
             let currentProcessID = ProcessInfo.processInfo.processIdentifier
-            let candidates = shareableContent.windows
-                .filter { $0.isOnScreen && $0.owningApplication != nil && $0.owningApplication?.processID != currentProcessID }
-                .map {
-                    WindowCaptureCandidate(
-                        id: $0.windowID,
-                        frame: $0.frame,
-                        title: $0.title ?? "未命名窗口",
-                        applicationName: $0.owningApplication?.applicationName ?? "",
-                        layer: $0.windowLayer
-                    )
-                }
+            let candidates = Self.windowCandidates(shareableContent)
             // Frozen desktops are only for hit testing and highlighting. Their pixels
             // can include unrelated windows covering the selected one.
             let frozenByDisplay = try await captureAllFrozenDisplays(shareableContent: shareableContent)
@@ -281,7 +271,7 @@ struct ScreenCaptureProvider: CaptureProvider {
         return entries
     }
 
-    fileprivate static func fetchShareableContent() async throws -> SCShareableContent {
+    static func fetchShareableContent() async throws -> SCShareableContent {
         do {
             return try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         } catch let error as NSError where error.domain == SCStreamErrorDomain && error.code == SCStreamError.userDeclined.rawValue {
@@ -319,6 +309,21 @@ struct ScreenCaptureProvider: CaptureProvider {
         }
     }
 
+    static func windowCandidates(_ shareableContent: SCShareableContent) -> [WindowCaptureCandidate] {
+        let currentProcessID = ProcessInfo.processInfo.processIdentifier
+        return shareableContent.windows
+            .filter { $0.isOnScreen && $0.owningApplication != nil && $0.owningApplication?.processID != currentProcessID }
+            .map {
+                WindowCaptureCandidate(
+                    id: $0.windowID,
+                    frame: $0.frame,
+                    title: $0.title ?? "未命名窗口",
+                    applicationName: $0.owningApplication?.applicationName ?? "",
+                    layer: $0.windowLayer
+                )
+            }
+    }
+
     static func windowConfiguration(size: CGSize, scale: CGFloat) throws -> SCStreamConfiguration {
         let width = (size.width * scale).rounded(.up)
         let height = (size.height * scale).rounded(.up)
@@ -348,7 +353,7 @@ struct ScreenCaptureProvider: CaptureProvider {
         return (image, scale)
     }
 
-    fileprivate static func makeDisplayFilter(
+    static func makeDisplayFilter(
         display: SCDisplay,
         content: SCShareableContent
     ) -> SCContentFilter {

@@ -22,6 +22,7 @@ struct HotKeyOption: Hashable, Codable, Sendable {
     static let commandControl3 = Self(20, cmdKey | controlKey)
     static let commandControl4 = Self(21, cmdKey | controlKey)
     static let commandControl5 = Self(23, cmdKey | controlKey)
+    static let commandControl6 = Self(22, cmdKey | controlKey)
 
     // Preserve the original string values for existing installations.
     private static let legacy: [(name: String, option: Self)] = [
@@ -32,7 +33,7 @@ struct HotKeyOption: Hashable, Codable, Sendable {
         ("commandControl2", .commandControl2), ("commandControl3", .commandControl3),
         ("commandControl4", .commandControl4), ("commandControl5", .commandControl5)
     ]
-    static let presets = legacy.map(\.option)
+    static let presets = legacy.map(\.option) + [.commandControl6]
 
     private static let modifierKeys: [(NSEvent.ModifierFlags, Int, String)] = [
         (.command, cmdKey, "⌘"), (.control, controlKey, "⌃"),

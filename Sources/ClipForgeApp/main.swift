@@ -15,6 +15,15 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     private var statusItem: NSStatusItem!
     private var coordinator: CaptureCoordinator!
     private var assetStore: AssetStore!
+    private lazy var recording = RecordingCoordinator(
+        permission: { [weak self] in self?.permissionGuide.show() },
+        report: { [weak self] message in
+            self?.resultActions.showError(title: "屏幕录制", message: message)
+        },
+        activity: { [weak self] active in
+            self?.statusItem.button?.title = active ? " ●" : ""
+        }
+    )
     private var blurEditor: BlurEditorWindowController?
     private var pendingLongCaptureAction: LongCaptureCompletionAction = .preview
     private let historyMenu = NSMenu(title: "最近截图与管理")
@@ -80,6 +89,8 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
                 self.captureWindow()
             case .longCapture:
                 self.captureLong()
+            case .screenRecording:
+                self.showRecording()
             }
         }
         hotKeyManager.onRegistrationFailure = { command in
@@ -123,8 +134,9 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
             queue: .main
-        ) { _ in
-            Task {
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.recording.displayChanged()
                 await ScreenCaptureProvider.invalidateDisplayFilterCache()
                 await ScreenCaptureProvider.warmUpDisplayFilterCache()
             }
@@ -157,6 +169,9 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         menu.addItem(NSMenuItem(title: "全屏截图", action: #selector(captureDisplay), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "窗口截图", action: #selector(captureWindow), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "滚动长截图", action: #selector(captureLong), keyEquivalent: ""))
+        menu.addItem(withTitle: "屏幕录制…", action: #selector(showRecording), keyEquivalent: "")
+        menu.addItem(withTitle: "暂停录制", action: #selector(pauseRecording), keyEquivalent: "")
+        menu.addItem(withTitle: "停止并保存录制", action: #selector(stopRecording), keyEquivalent: "")
         menu.addItem(shortcutWarning)
         menu.addItem(NSMenuItem(title: "最近截图做贴纸", action: #selector(pinLatest), keyEquivalent: "p"))
         menu.addItem(NSMenuItem(title: "复制最近截图", action: #selector(copyLatest), keyEquivalent: "c"))
@@ -184,6 +199,19 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     func menuWillOpen(_ menu: NSMenu) {
         FeatureGuide.current?.dismiss()
         if guideStep == .menu { exitGuide() }
+        for item in menu.items {
+            switch item.action {
+            case #selector(showRecording):
+                item.title = recording.busy ? "显示录制控制条" : "屏幕录制…"
+            case #selector(pauseRecording):
+                item.isHidden = !recording.canToggle
+                item.title = recording.phase == .paused ? "继续录制" : "暂停录制"
+            case #selector(stopRecording):
+                item.isHidden = !recording.canStop
+                item.title = recording.phase == .countdown ? "取消倒计时" : "停止并保存录制"
+            default: break
+            }
+        }
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -229,7 +257,25 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         Task { await performCapture(.longCapture) }
     }
 
+    @objc private func showRecording() {
+        switch coordinator.state {
+        case .checkingPermission, .selecting, .capturing, .processing: return
+        default: break
+        }
+        if guideStep != nil { exitGuide() }
+        recording.show()
+    }
+
+    @objc private func pauseRecording() { recording.togglePause() }
+    @objc private func stopRecording() { recording.stop() }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        recording.requestQuit()
+    }
+
     private func performCapture(_ command: CaptureCommand) async {
+        guard !recording.busy else { recording.show(); return }
+        recording.dismissSetup()
         FeatureGuide.current?.dismiss()
         let guided = guideStep == .shortcuts && command == .region
         if guided {
