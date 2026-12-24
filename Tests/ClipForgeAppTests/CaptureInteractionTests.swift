@@ -1,7 +1,10 @@
 import AppKit
+import CoreGraphics
+import ScreenCaptureKit
 import SwiftUI
 import Testing
 @testable import ClipForgeApp
+@testable import ClipForgeCore
 
 @Test("Tool hints resize on one line and return to their original width")
 @MainActor func redactionHintLayout() {
@@ -148,4 +151,267 @@ func windowCoordinates() {
     #expect(active == [.commandControl2, .commandControl3, .commandControl4, .commandControl5])
     manager.stop()
     #expect(active.isEmpty)
+}
+
+private func makeSolidImage(width: Int, height: Int, r: UInt8, g: UInt8, b: UInt8, a: UInt8 = 255) throws -> CGImage {
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
+    for i in stride(from: 0, to: bytes.count, by: 4) {
+        bytes[i] = r
+        bytes[i + 1] = g
+        bytes[i + 2] = b
+        bytes[i + 3] = a
+    }
+    let data = Data(bytes)
+    let provider = try #require(CGDataProvider(data: data as CFData))
+    return try #require(CGImage(
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bitsPerPixel: 32,
+        bytesPerRow: width * 4,
+        space: colorSpace,
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+        provider: provider,
+        decode: nil,
+        shouldInterpolate: false,
+        intent: .defaultIntent
+    ))
+}
+
+private func sampleRGBA(_ image: CGImage, x: Int, y: Int) throws -> (UInt8, UInt8, UInt8, UInt8) {
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    var pixel = [UInt8](repeating: 0, count: 4)
+    let context = try #require(CGContext(
+        data: &pixel,
+        width: 1,
+        height: 1,
+        bitsPerComponent: 8,
+        bytesPerRow: 4,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ))
+    // Draw image shifted so (x, y) in top-left CGImage coordinates lands on pixel (0, 0)
+    let drawY = -(image.height - 1 - y)
+    context.draw(image, in: CGRect(x: -x, y: drawY, width: image.width, height: image.height))
+    return (pixel[0], pixel[1], pixel[2], pixel[3])
+}
+
+@Test("FrozenWindowCropper crops single display, clamps off-screen windows, and composites cross-display windows")
+func frozenWindowCropping() throws {
+    let primaryImage = try makeSolidImage(width: 200, height: 200, r: 220, g: 40, b: 40)
+    let leftImage = try makeSolidImage(width: 100, height: 100, r: 30, g: 90, b: 230)
+
+    let primary = FrozenDisplayFrame(
+        displayID: 1,
+        screenFrame: CGRect(x: 0, y: 0, width: 100, height: 100),
+        image: primaryImage,
+        scale: 2
+    )
+    let left = FrozenDisplayFrame(
+        displayID: 2,
+        screenFrame: CGRect(x: -100, y: 0, width: 100, height: 100),
+        image: leftImage,
+        scale: 1
+    )
+
+    // Single-display window on primary screen
+    let single = try FrozenWindowCropper.crop(
+        windowAppKitFrame: CGRect(x: 10, y: 20, width: 40, height: 30),
+        from: [primary, left]
+    )
+    #expect(single.scale == 2)
+    #expect(single.image.width == 80)
+    #expect(single.image.height == 60)
+    let singlePixel = try sampleRGBA(single.image, x: 10, y: 10)
+    #expect(singlePixel.0 > 200 && singlePixel.2 < 60)
+
+    // Partially off-screen window gets clamped to visible area
+    let clamped = try FrozenWindowCropper.crop(
+        windowAppKitFrame: CGRect(x: 80, y: 20, width: 50, height: 30),
+        from: [primary]
+    )
+    #expect(clamped.image.width == 40)
+    #expect(clamped.image.height == 60)
+
+    // Completely off-screen window throws unavailable
+    #expect(throws: CaptureError.self) {
+        _ = try FrozenWindowCropper.crop(
+            windowAppKitFrame: CGRect(x: 500, y: 500, width: 40, height: 40),
+            from: [primary, left]
+        )
+    }
+
+    // Cross-display window spanning mixed scales (1x left blue + 2x primary red)
+    let cross = try FrozenWindowCropper.crop(
+        windowAppKitFrame: CGRect(x: -50, y: 25, width: 100, height: 50),
+        from: [primary, left]
+    )
+    #expect(cross.scale == 2)
+    #expect(cross.image.width == 200)
+    #expect(cross.image.height == 100)
+    let leftHalfPixel = try sampleRGBA(cross.image, x: 40, y: 50)
+    let rightHalfPixel = try sampleRGBA(cross.image, x: 160, y: 50)
+    #expect(leftHalfPixel.2 > 200 && leftHalfPixel.0 < 60)
+    #expect(rightHalfPixel.0 > 200 && rightHalfPixel.2 < 60)
+}
+
+private actor MockFilterLoaderState {
+    var loadCount = 0
+    var version = 0
+    var operationAttempts = 0
+    var gate: CheckedContinuation<Void, Never>?
+
+    func recordAttempt() {
+        operationAttempts += 1
+    }
+
+    func nextEntries(holdFirstLoad: Bool = false) async throws -> [CGDirectDisplayID: DisplayFilterEntry<String>] {
+        loadCount += 1
+        let currentLoad = loadCount
+        if holdFirstLoad, currentLoad == 1 {
+            await withCheckedContinuation { continuation in
+                gate = continuation
+            }
+        }
+        version += 1
+        let tag = "filter-v\(version)"
+        return [
+            1: DisplayFilterEntry(displayID: 1, filter: tag, pointSize: CGSize(width: 1440, height: 900))
+        ]
+    }
+
+    func releaseGate() {
+        gate?.resume()
+        gate = nil
+    }
+}
+
+private struct TransientCaptureFailure: Error {}
+
+@Test("DisplayFilterCache caches entries, invalidates cleanly, retries transient failures, and skips retry on permissionDenied")
+func displayFilterCacheBehavior() async throws {
+    let state = MockFilterLoaderState()
+    let cache = DisplayFilterCache<String> {
+        try await state.nextEntries()
+    }
+
+    await cache.warmUp()
+    let first = try #require(await cache.entry(for: 1))
+    let second = try #require(await cache.entry(for: 1))
+    #expect(first.filter == "filter-v1")
+    #expect(second.filter == "filter-v1")
+    #expect(await state.loadCount == 1)
+
+    // Cached entry fails transiently -> invalidates, refreshes, and succeeds on retry
+    let recovered: String = try await cache.withRetry(
+        displayID: 1,
+        shouldRetry: ScreenCaptureProvider.shouldRetryDisplayCapture(after:)
+    ) { entry in
+        if entry.filter == "filter-v1" {
+            throw TransientCaptureFailure()
+        }
+        return entry.filter
+    }
+    #expect(recovered == "filter-v2")
+    #expect(await state.loadCount == 2)
+
+    // Permission denied must NOT trigger a retry
+    await #expect(throws: CaptureError.permissionDenied) {
+        let _: String = try await cache.withRetry(
+            displayID: 1,
+            shouldRetry: ScreenCaptureProvider.shouldRetryDisplayCapture(after:)
+        ) { _ in
+            await state.recordAttempt()
+            throw CaptureError.permissionDenied
+        }
+    }
+    #expect(await state.operationAttempts == 1)
+    #expect(await state.loadCount == 2)
+
+    // Explicit invalidate forces a reload on next access
+    await cache.invalidate()
+    let afterInvalidate = try #require(await cache.entry(for: 1))
+    #expect(afterInvalidate.filter == "filter-v3")
+    #expect(await state.loadCount == 3)
+
+    // SCStreamError.userDeclined is never retried
+    let declinedError = NSError(
+        domain: SCStreamErrorDomain,
+        code: SCStreamError.userDeclined.rawValue
+    )
+    #expect(ScreenCaptureProvider.shouldRetryDisplayCapture(after: declinedError) == false)
+    #expect(ScreenCaptureProvider.shouldRetryDisplayCapture(after: CancellationError()) == false)
+    #expect(ScreenCaptureProvider.shouldRetryDisplayCapture(after: TransientCaptureFailure()) == true)
+}
+
+@Test("DisplayFilterCache discards stale in-flight refresh results after invalidate")
+func displayFilterCacheDiscardsStaleInFlightRefresh() async throws {
+    let state = MockFilterLoaderState()
+    let cache = DisplayFilterCache<String> {
+        try await state.nextEntries(holdFirstLoad: true)
+    }
+
+    let warmTask = Task { await cache.warmUp() }
+    // Wait until the first load reaches the gate
+    while await state.loadCount == 0 {
+        await Task.yield()
+    }
+
+    // Screen parameters changed while load #1 was still running
+    await cache.invalidate()
+    await state.releaseGate()
+    await warmTask.value
+
+    // Next read must trigger a fresh load instead of returning the discarded generation
+    let fresh = try #require(await cache.entry(for: 1))
+    #expect(await state.loadCount == 2)
+    #expect(fresh.filter == "filter-v2")
+}
+
+@Test("Overlay panels are non-activating and support both frozen and transparent selection views")
+@MainActor func nonActivatingOverlayPanelsAndFrozenLayers() throws {
+    _ = NSApplication.shared
+    let rect = CGRect(x: 0, y: 0, width: 400, height: 300)
+
+    let selectionPanel = SelectionOverlayController.makeOverlayPanel(contentRect: rect)
+    #expect(selectionPanel.styleMask.contains(.borderless))
+    #expect(selectionPanel.styleMask.contains(.nonactivatingPanel))
+    #expect(selectionPanel.level == .screenSaver)
+    #expect(selectionPanel.canBecomeKey)
+    #expect(!selectionPanel.canBecomeMain)
+    #expect(!selectionPanel.hidesOnDeactivate)
+
+    let windowPanel = WindowSelectionOverlayController.makeOverlayPanel(contentRect: rect)
+    #expect(windowPanel.styleMask.contains(.borderless))
+    #expect(windowPanel.styleMask.contains(.nonactivatingPanel))
+    #expect(windowPanel.level == .screenSaver)
+    #expect(windowPanel.canBecomeKey)
+    #expect(!windowPanel.canBecomeMain)
+    #expect(!windowPanel.hidesOnDeactivate)
+
+    let frozenImage = try makeSolidImage(width: 40, height: 30, r: 100, g: 150, b: 200)
+
+    // SelectionOverlayView: transparent path (long capture) vs frozen path (region capture)
+    let selectionView = SelectionOverlayView(frame: rect)
+    #expect(!selectionView.hasVisibleFrozenImage)
+    selectionView.frozenImage = frozenImage
+    #expect(selectionView.hasVisibleFrozenImage)
+    selectionView.frozenImage = nil
+    #expect(!selectionView.hasVisibleFrozenImage)
+
+    // WindowSelectionOverlayView: frozen layer mounts cleanly when provided and hides when nil
+    let candidate = WindowCaptureCandidate(id: 42, frame: CGRect(x: 10, y: 10, width: 100, height: 80), title: "Video", applicationName: "Player", layer: 0)
+    let windowView = WindowSelectionOverlayView(frame: rect, candidates: [candidate], frozenImage: frozenImage)
+    #expect(windowView.hasVisibleFrozenImage)
+    windowView.frozenImage = nil
+    #expect(!windowView.hasVisibleFrozenImage)
+
+    // Escape monitor cleanly toggles active state
+    let monitor = OverlayEscapeMonitor()
+    #expect(!monitor.isActive)
+    monitor.start(onEscape: {})
+    #expect(monitor.isActive)
+    monitor.stop()
+    #expect(!monitor.isActive)
 }

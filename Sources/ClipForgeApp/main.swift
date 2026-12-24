@@ -19,6 +19,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     private var pendingLongCaptureAction: LongCaptureCompletionAction = .preview
     private let historyMenu = NSMenu(title: "截图历史")
     private var historyTask: Task<Void, Never>?
+    private var screenParametersObserver: NSObjectProtocol?
     private static let retentionKey = "ClipForge.historyRetentionDays"
     private static let retentionStartKey = "ClipForge.historyRetentionStart"
     private var retentionDays: Int { UserDefaults.standard.object(forKey: Self.retentionKey) as? Int ?? 7 }
@@ -106,6 +107,21 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
             permissionGuide.show()
         }
 
+        screenParametersObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task {
+                await ScreenCaptureProvider.invalidateDisplayFilterCache()
+                await ScreenCaptureProvider.warmUpDisplayFilterCache()
+            }
+        }
+
+        Task {
+            await ScreenCaptureProvider.warmUpDisplayFilterCache()
+        }
+
         Task {
             try? await Task.sleep(for: .seconds(1))
             VisionOCRService.warmUp()
@@ -113,6 +129,10 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let screenParametersObserver {
+            NotificationCenter.default.removeObserver(screenParametersObserver)
+            self.screenParametersObserver = nil
+        }
         historyTask?.cancel()
         hotKeyManager.stop()
     }

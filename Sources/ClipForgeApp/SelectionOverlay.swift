@@ -1,36 +1,85 @@
 import AppKit
 import ClipForgeCore
+import QuartzCore
+
+@MainActor
+final class OverlayEscapeMonitor {
+    private var localMonitor: Any?
+    private var globalMonitor: Any?
+
+    var isActive: Bool {
+        localMonitor != nil || globalMonitor != nil
+    }
+
+    func start(onEscape: @escaping @MainActor () -> Void) {
+        stop()
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 53 else { return event }
+            MainActor.assumeIsolated {
+                onEscape()
+            }
+            return nil
+        }
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 53 else { return }
+            Task { @MainActor in
+                onEscape()
+            }
+        }
+    }
+
+    func stop() {
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+            self.localMonitor = nil
+        }
+        if let globalMonitor {
+            NSEvent.removeMonitor(globalMonitor)
+            self.globalMonitor = nil
+        }
+    }
+}
 
 @MainActor
 final class SelectionOverlayController: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
+    private weak var overlayView: SelectionOverlayView?
     private var continuation: CheckedContinuation<CGRect, Error>?
     private var didPushCrosshairCursor = false
+    private var observers: [NSObjectProtocol] = []
+    private let escapeMonitor = OverlayEscapeMonitor()
 
     static func select(screenFrame: CGRect, frozenImage: CGImage? = nil) async throws -> CGRect {
         let controller = SelectionOverlayController()
         return try await controller.present(screenFrame: screenFrame, frozenImage: frozenImage)
     }
 
+    static func makeOverlayPanel(contentRect: CGRect) -> NSPanel {
+        let panel = KeyableSelectionOverlayPanel(
+            contentRect: contentRect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.level = .screenSaver
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = false
+        panel.animationBehavior = .none
+        panel.ignoresMouseEvents = false
+        panel.acceptsMouseMovedEvents = true
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.isReleasedWhenClosed = false
+        return panel
+    }
+
     private func present(screenFrame: CGRect, frozenImage: CGImage?) async throws -> CGRect {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CGRect, Error>) in
             self.continuation = continuation
 
-            let panel = KeyableSelectionOverlayPanel(
-                contentRect: screenFrame,
-                styleMask: [.borderless],
-                backing: .buffered,
-                defer: false
-            )
-            panel.level = .screenSaver
-            panel.backgroundColor = .clear
-            panel.isOpaque = false
-            panel.hasShadow = false
-            panel.ignoresMouseEvents = false
-            panel.acceptsMouseMovedEvents = true
-            panel.hidesOnDeactivate = false
-            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-            panel.isReleasedWhenClosed = false
+            let panel = Self.makeOverlayPanel(contentRect: screenFrame)
             panel.delegate = self
 
             let view = SelectionOverlayView(frame: CGRect(origin: .zero, size: screenFrame.size))
@@ -43,17 +92,48 @@ final class SelectionOverlayController: NSObject, NSWindowDelegate {
             }
             panel.contentView = view
             self.panel = panel
-            NSApp.activate(ignoringOtherApps: true)
-            panel.makeKeyAndOrderFront(nil)
-            panel.orderFrontRegardless()
-            panel.makeFirstResponder(view)
-            panel.invalidateCursorRects(for: view)
-            if !self.didPushCrosshairCursor {
-                NSCursor.crosshair.push()
-                self.didPushCrosshairCursor = true
+            self.overlayView = view
+
+            installActivationObservers(for: panel)
+            escapeMonitor.start { [weak self] in
+                self?.finish(with: CaptureError.cancelled)
             }
-            NSCursor.crosshair.set()
+            applyCrosshairCursor()
+
+            panel.orderFrontRegardless()
+            panel.makeKey()
+            panel.makeFirstResponder(view)
+            applyCrosshairCursor()
+
+            // Re-assert crosshair on the next runloop turn for non-activating overlay panels.
+            DispatchQueue.main.async { [weak self] in
+                self?.applyCrosshairCursor()
+            }
         }
+    }
+
+    private func installActivationObservers(for panel: NSPanel) {
+        let center = NotificationCenter.default
+        let becameKey = center.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: panel,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.applyCrosshairCursor()
+            }
+        }
+        observers = [becameKey]
+    }
+
+    private func applyCrosshairCursor() {
+        guard let panel, let view = overlayView else { return }
+        if !didPushCrosshairCursor {
+            NSCursor.crosshair.push()
+            didPushCrosshairCursor = true
+        }
+        panel.invalidateCursorRects(for: view)
+        NSCursor.crosshair.set()
     }
 
     private func finish(with rect: CGRect) {
@@ -80,12 +160,19 @@ final class SelectionOverlayController: NSObject, NSWindowDelegate {
     }
 
     private func hidePanel() {
+        escapeMonitor.stop()
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        observers.removeAll()
+
         if didPushCrosshairCursor {
             NSCursor.pop()
             didPushCrosshairCursor = false
         }
         let panel = self.panel
         self.panel = nil
+        self.overlayView = nil
         panel?.delegate = nil
         panel?.orderOut(nil)
     }
@@ -93,19 +180,157 @@ final class SelectionOverlayController: NSObject, NSWindowDelegate {
 
 private final class KeyableSelectionOverlayPanel: NSPanel {
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+    override var canBecomeMain: Bool { false }
 }
 
 final class SelectionOverlayView: NSView {
-    var frozenImage: CGImage?
+    var frozenImage: CGImage? {
+        didSet {
+            updateFrozenImageLayer()
+        }
+    }
+    var hasVisibleFrozenImage: Bool {
+        frozenLayer.isHidden == false && frozenLayer.contents != nil
+    }
     var onComplete: ((CGRect) -> Void)?
     var onCancel: (() -> Void)?
 
     private var startPoint: CGPoint?
     private var selection = CGRect.zero
 
+    private let frozenLayer = CALayer()
+    private let dimLayer = CAShapeLayer()
+    private let borderLayer = CAShapeLayer()
+    private let sizeLabel = NSTextField(labelWithString: "")
+
+    private static let disabledActions: [String: CAAction] = [
+        "bounds": NSNull(),
+        "position": NSNull(),
+        "contents": NSNull(),
+        "path": NSNull(),
+        "hidden": NSNull(),
+        "opacity": NSNull()
+    ]
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupLayers()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupLayers()
+    }
+
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    private func setupLayers() {
+        wantsLayer = true
+        guard let rootLayer = layer else { return }
+        rootLayer.actions = Self.disabledActions
+
+        frozenLayer.actions = Self.disabledActions
+        frozenLayer.contentsGravity = .resize
+        frozenLayer.zPosition = 0
+
+        dimLayer.actions = Self.disabledActions
+        dimLayer.fillRule = .evenOdd
+        dimLayer.fillColor = CGColor(gray: 0, alpha: 0.32)
+        dimLayer.zPosition = 1
+
+        borderLayer.actions = Self.disabledActions
+        borderLayer.fillColor = nil
+        borderLayer.strokeColor = NSColor.systemBlue.cgColor
+        borderLayer.lineWidth = 2
+        borderLayer.zPosition = 2
+
+        rootLayer.addSublayer(frozenLayer)
+        rootLayer.addSublayer(dimLayer)
+        rootLayer.addSublayer(borderLayer)
+
+        sizeLabel.wantsLayer = true
+        sizeLabel.layer?.zPosition = 10
+        sizeLabel.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+        sizeLabel.textColor = .white
+        sizeLabel.backgroundColor = .systemBlue
+        sizeLabel.drawsBackground = true
+        sizeLabel.alignment = .center
+        sizeLabel.isHidden = true
+        addSubview(sizeLabel)
+
+        updateLayerGeometry()
+        updateFrozenImageLayer()
+        updateSelectionLayers()
+    }
+
+    override func layout() {
+        super.layout()
+        updateLayerGeometry()
+        updateSelectionLayers()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        frozenLayer.contentsScale = scale
+        dimLayer.contentsScale = scale
+        borderLayer.contentsScale = scale
+        window?.invalidateCursorRects(for: self)
+        NSCursor.crosshair.set()
+    }
+
+    private func updateLayerGeometry() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        frozenLayer.frame = bounds
+        dimLayer.frame = bounds
+        borderLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    private func updateFrozenImageLayer() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        frozenLayer.contents = frozenImage
+        frozenLayer.isHidden = (frozenImage == nil)
+        CATransaction.commit()
+    }
+
+    private func updateSelectionLayers() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        let dimPath = CGMutablePath()
+        dimPath.addRect(bounds)
+        if !selection.isEmpty {
+            dimPath.addRect(selection)
+        }
+        dimLayer.path = dimPath
+
+        if selection.isEmpty {
+            borderLayer.path = nil
+            borderLayer.isHidden = true
+            sizeLabel.isHidden = true
+        } else {
+            borderLayer.path = CGPath(rect: selection, transform: nil)
+            borderLayer.isHidden = false
+
+            let text = " \(Int(selection.width)) × \(Int(selection.height)) "
+            sizeLabel.stringValue = text
+            sizeLabel.sizeToFit()
+            let labelSize = CGSize(
+                width: ceil(sizeLabel.frame.width) + 6,
+                height: ceil(sizeLabel.frame.height) + 4
+            )
+            let x = min(max(0, selection.minX), max(0, bounds.width - labelSize.width))
+            let y = max(0, selection.minY - labelSize.height - 6)
+            sizeLabel.frame = CGRect(origin: CGPoint(x: x, y: y), size: labelSize)
+            sizeLabel.isHidden = false
+        }
+
+        CATransaction.commit()
+    }
 
     override func updateTrackingAreas() {
         trackingAreas.forEach(removeTrackingArea)
@@ -150,37 +375,11 @@ final class SelectionOverlayView: NSView {
         context.fillPath(using: .evenOdd)
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        Self.drawBackground(in: context, bounds: bounds, selection: selection, frozenImage: frozenImage)
-
-        guard selection.isEmpty == false else { return }
-        NSColor.systemBlue.setStroke()
-        let path = NSBezierPath(rect: selection)
-        path.lineWidth = 2
-        path.stroke()
-
-        let label = "\(Int(selection.width)) × \(Int(selection.height))"
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: NSColor.white,
-            .backgroundColor: NSColor.systemBlue
-        ]
-        let size = (label as NSString).size(withAttributes: attributes)
-        let labelRect = CGRect(
-            x: selection.minX,
-            y: max(0, selection.minY - size.height - 6),
-            width: size.width + 10,
-            height: size.height + 4
-        )
-        (label as NSString).draw(in: labelRect.insetBy(dx: 5, dy: 2), withAttributes: attributes)
-    }
-
     override func mouseDown(with event: NSEvent) {
         NSCursor.crosshair.set()
         startPoint = convert(event.locationInWindow, from: nil)
         selection = .zero
-        needsDisplay = true
+        updateSelectionLayers()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -193,7 +392,7 @@ final class SelectionOverlayView: NSView {
             width: abs(current.x - startPoint.x),
             height: abs(current.y - startPoint.y)
         ).intersection(bounds)
-        needsDisplay = true
+        updateSelectionLayers()
     }
 
     override func mouseUp(with event: NSEvent) {
