@@ -6,7 +6,7 @@ enum GuideFeature: String, CaseIterable {
 
     enum Target {
         case actions, tools, recognition, style, intensity, color, brushWidth, undo, compare, zoom
-        case list, empty, header, image, source, provider, general, hotKeys, translation
+        case list, empty, header, image, source, provider, general, hotKeys, recording, translation
     }
 
     struct Page {

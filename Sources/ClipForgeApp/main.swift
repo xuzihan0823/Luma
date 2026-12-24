@@ -19,14 +19,17 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var statusItem: NSStatusItem!
     private var coordinator: CaptureCoordinator!
     private var assetStore: AssetStore!
+    private lazy var recordingSettings = RecordingSettings()
     private lazy var recording = RecordingCoordinator(
+        settings: recordingSettings,
         permission: { [weak self] in self?.permissionGuide.show() },
         report: { [weak self] message in
             self?.resultActions.showError(title: "屏幕录制", message: message)
         },
         activity: { [weak self] active in
             self?.statusItem.button?.title = active ? " ●" : ""
-        }
+        },
+        onOpenSettings: { [weak self] in self?.showSettings(tab: .recording) }
     )
     private var blurEditor: BlurEditorWindowController?
     private var pendingLongCaptureAction: LongCaptureCompletionAction = .preview
@@ -60,6 +63,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private lazy var settingsWindow = SettingsWindowController(
         hotKeyManager: hotKeyManager,
         historyRetention: historyRetention,
+        recordingSettings: recordingSettings,
         onTranslationSettingsChanged: { [weak self] in
             self?.resultActions.refreshTranslationSettings()
         }

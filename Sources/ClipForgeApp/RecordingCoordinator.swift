@@ -10,10 +10,16 @@ final class RecordingCoordinator: ObservableObject {
     @Published private(set) var seconds = 0
     @Published var mode = RecordingMode.region
     @Published var displayID = CGMainDisplayID()
-    @Published var options = RecordingOptions()
-    @Published private(set) var folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)
-        .first!.appendingPathComponent("Luma", isDirectory: true)
 
+    private let settings: RecordingSettings
+    private let onOpenSettings: () -> Void
+
+    var options: RecordingOptions {
+        get { settings.options }
+        set { settings.options = newValue }
+    }
+
+    var folder: URL { settings.folder }
     var busy: Bool { phase != .idle }
     var canToggle: Bool { phase == .recording || phase == .paused }
     var canStop: Bool { canToggle || phase == .countdown || phase == .starting || phase == .pausing }
@@ -30,11 +36,14 @@ final class RecordingCoordinator: ObservableObject {
     private let report: (String) -> Void
     private let activity: (Bool) -> Void
 
-    init(permission: @escaping () -> Void, report: @escaping (String) -> Void,
-         activity: @escaping (Bool) -> Void) {
+    init(settings: RecordingSettings = RecordingSettings(),
+         permission: @escaping () -> Void, report: @escaping (String) -> Void,
+         activity: @escaping (Bool) -> Void, onOpenSettings: @escaping () -> Void = {}) {
+        self.settings = settings
         self.permission = permission
         self.report = report
         self.activity = activity
+        self.onOpenSettings = onOpenSettings
     }
 
     func show() {
@@ -58,17 +67,9 @@ final class RecordingCoordinator: ObservableObject {
         setup = nil
     }
 
-    func chooseFolder() {
-        guard let setup else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.directoryURL = folder
-        panel.prompt = "保存到这里"
-        panel.beginSheetModal(for: setup) { [weak self] response in
-            if response == .OK, let url = panel.url { self?.folder = url }
-        }
+    func openSettings() {
+        dismissSetup()
+        onOpenSettings()
     }
 
     private func showHUD() {
@@ -102,6 +103,8 @@ final class RecordingCoordinator: ObservableObject {
         guard CGPreflightScreenCaptureAccess() else { permission(); return }
         phase = .selecting
         let token = UUID()
+        let options = self.options
+        let folder = self.folder
         generation = token
         preparation = Task { [weak self] in
             guard let self else { return }

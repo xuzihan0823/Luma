@@ -30,6 +30,46 @@ struct ScreenRecordingTests {
         #expect(settings.hasDuplicates)
     }
 
+    @Test @MainActor func recordingSettingsPersistAcrossLaunches() throws {
+        let suite = "Luma.RecordingSettings.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = RecordingSettings(defaults: defaults)
+        #expect(settings.options == RecordingOptions())
+        #expect(settings.folder == RecordingSettings.defaultFolder)
+        #expect(settings.isDefaultFolder)
+
+        let model = RecordingCoordinator(settings: settings, permission: {}, report: { _ in }, activity: { _ in })
+        model.options.fps = 60
+        model.options.quality = .high
+        model.options.sound = .mixed
+        model.options.cursor = false
+        model.options.countdown = 10
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("luma-recording-\(UUID())")
+        settings.folder = folder
+
+        let reloaded = RecordingSettings(defaults: defaults)
+        #expect(reloaded.options == model.options)
+        #expect(reloaded.folder.path == folder.path)
+        #expect(!reloaded.isDefaultFolder)
+
+        let viewModel = SettingsViewModel(hotKeyManager: GlobalHotKeyManager(),
+                                          recordingSettings: reloaded,
+                                          translationDefaults: defaults)
+        #expect(viewModel.recordingSettings === reloaded)
+        viewModel.resetRecordingFolder()
+        #expect(reloaded.folder == RecordingSettings.defaultFolder)
+        #expect(RecordingSettings(defaults: defaults).folder == RecordingSettings.defaultFolder)
+
+        defaults.set(Data(#"{"fps":24,"quality":"balanced","sound":"silent","cursor":true,"countdown":7}"#.utf8),
+                     forKey: "ClipForge.recordingOptions")
+        let sanitized = RecordingSettings(defaults: defaults)
+        #expect(sanitized.options.fps == 30)
+        #expect(sanitized.options.countdown == 3)
+        #expect(sanitized.options.quality == .balanced)
+    }
+
     private func silence(rate: Int, channels: Int, host: Double) throws -> CMSampleBuffer {
         let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(rate),
                                                 channels: AVAudioChannelCount(channels), interleaved: false))

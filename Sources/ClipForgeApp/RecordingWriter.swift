@@ -2,13 +2,13 @@ import AVFoundation
 import ClipForgeCore
 import ScreenCaptureKit
 
-enum RecordingSound: String, CaseIterable, Sendable {
+enum RecordingSound: String, CaseIterable, Codable, Sendable {
     case silent = "静音", system = "系统声音", mic = "麦克风", mixed = "系统声音与麦克风"
     var systemEnabled: Bool { self == .system || self == .mixed }
     var micEnabled: Bool { self == .mic || self == .mixed }
 }
 
-enum RecordingQuality: String, CaseIterable, Sendable {
+enum RecordingQuality: String, CaseIterable, Codable, Sendable {
     case compact = "节省空间", balanced = "均衡", high = "高清"
     var bitsPerPixel: Double {
         switch self {
@@ -19,7 +19,7 @@ enum RecordingQuality: String, CaseIterable, Sendable {
     }
 }
 
-struct RecordingOptions: Sendable {
+struct RecordingOptions: Codable, Equatable, Sendable {
     var fps = 30
     var quality = RecordingQuality.balanced
     var sound = RecordingSound.silent
