@@ -4,7 +4,7 @@ import ClipForgeCore
 @MainActor
 final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     let guide = FeatureGuide(.ocr)
-    private var panel: NSPanel?
+    private(set) var panel: NSPanel?
     private(set) var originalText = ""
     private(set) var isRecognizing = false
     private(set) var statusMessage = ""
@@ -13,13 +13,16 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
     private var ocrProgressIndicator: NSProgressIndicator?
     private var copyOriginalButton: NSButton?
     private var translateTextButton: NSButton?
+    private let pasteboard: NSPasteboard
     private var onTranslateText: ((String) -> Void)?
     private var onClose: (() -> Void)?
 
     init(
+        pasteboard: NSPasteboard = .general,
         onTranslateText: ((String) -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
+        self.pasteboard = pasteboard
         self.onTranslateText = onTranslateText
         self.onClose = onClose
         super.init()
@@ -45,7 +48,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         originalStatusLabel?.textColor = .secondaryLabelColor
         originalTextView?.isEditable = false
         originalTextView?.textColor = .secondaryLabelColor
-        originalTextView?.string = "正在识别文字…"
+        originalTextView?.string = ""
         updateActionAvailability()
 
         present(panel)
@@ -108,7 +111,6 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
     @objc private func copyOriginal() {
         let text = currentOriginalText()
         guard text.isEmpty == false else { return }
-        let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
     }
@@ -158,65 +160,89 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
     private func makePanelIfNeeded() -> NSPanel {
         if let panel { return panel }
 
+        let rect = CGRect(x: 0, y: 0, width: 520, height: 400)
         let panel = NSPanel(
-            contentRect: CGRect(x: 0, y: 0, width: 520, height: 380),
-            styleMask: [.titled, .closable, .resizable],
+            contentRect: rect,
+            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         panel.title = "Luma 提取文字"
         panel.delegate = self
-        panel.isReleasedWhenClosed = false
         panel.minSize = CGSize(width: 400, height: 280)
 
-        let root = NSView(frame: CGRect(x: 0, y: 0, width: 520, height: 380))
-        let stack = NSStackView(frame: root.bounds.insetBy(dx: 20, dy: 20))
+        let root = NSView(frame: rect)
+        root.autoresizingMask = [.width, .height]
+        let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 10
-        stack.autoresizingMask = [.width, .height]
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 6),
+            stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
+        ])
 
         let header = NSStackView()
         header.orientation = .horizontal
         header.alignment = .centerY
         header.spacing = 8
+        header.edgeInsets = NSEdgeInsets(top: 0, left: 70, bottom: 0, right: 0)
 
-        let titleLabel = NSTextField(labelWithString: "识别结果")
-        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let titleLabel = NSTextField(labelWithString: "提取文字")
+        titleLabel.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         let progressIndicator = NSProgressIndicator()
         progressIndicator.style = .spinning
         progressIndicator.controlSize = .small
         progressIndicator.isDisplayedWhenStopped = false
 
-        let statusLabel = NSTextField(labelWithString: "")
+        let statusLabel = NSTextField(wrappingLabelWithString: "")
         statusLabel.font = NSFont.systemFont(ofSize: 12)
         statusLabel.textColor = .secondaryLabelColor
-        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.maximumNumberOfLines = 2
+        statusLabel.alignment = .right
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let headerSpacer = NSView()
         headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         header.addArrangedSubview(titleLabel)
+        header.addArrangedSubview(headerSpacer)
         header.addArrangedSubview(progressIndicator)
         header.addArrangedSubview(statusLabel)
-        header.addArrangedSubview(headerSpacer)
         header.addArrangedSubview(guide.helpButton())
 
         let (textScroll, textView) = makeScrollableTextView(editable: true)
         guide.attach(.source, to: textScroll)
         textView.delegate = self
 
+        let editor = NSBox()
+        editor.boxType = .custom
+        editor.titlePosition = .noTitle
+        editor.cornerRadius = 16
+        editor.borderWidth = 0.5
+        editor.borderColor = .separatorColor
+        editor.fillColor = NSColor(name: nil) { appearance in
+            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return NSColor(white: dark ? 0.04 : 1, alpha: dark ? 0.38 : 0.55)
+        }
+        editor.contentViewMargins = NSSize(width: 4, height: 5)
+        editor.contentView = textScroll
+
         let translateButton = NSButton(title: "翻译此文本…", target: self, action: #selector(sendToTranslation))
-        translateButton.bezelStyle = .rounded
+        configureButton(translateButton, symbol: "globe", prominent: false)
         translateButton.isHidden = onTranslateText == nil
-        translateButton.isEnabled = false
 
         let copyButton = NSButton(title: "复制全文", target: self, action: #selector(copyOriginal))
-        copyButton.bezelStyle = .rounded
+        configureButton(copyButton, symbol: "doc.on.doc", prominent: true)
         copyButton.keyEquivalent = "\r"
         copyButton.keyEquivalentModifierMask = [.command]
-        copyButton.isEnabled = false
+        copyButton.toolTip = "复制全文 (⌘↩)"
 
         let bottomSpacer = NSView()
         bottomSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -232,16 +258,16 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         guide.attach(.actions, to: buttonStack)
 
         stack.addArrangedSubview(header)
-        stack.addArrangedSubview(textScroll)
+        stack.addArrangedSubview(editor)
         stack.addArrangedSubview(buttonStack)
 
         header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        textScroll.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        editor.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         buttonStack.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        textScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
+        editor.heightAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
 
-        root.addSubview(stack)
-        panel.contentView = root
+        panel.installGlassContent(root)
+        panel.initialFirstResponder = textView
 
         self.originalTextView = textView
         self.originalStatusLabel = statusLabel
@@ -252,10 +278,27 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         return panel
     }
 
+    private func configureButton(_ button: NSButton, symbol: String, prominent: Bool) {
+        button.controlSize = .large
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        button.imagePosition = .imageLeading
+        button.isEnabled = false
+        if #available(macOS 26, *) {
+            button.bezelStyle = .glass
+            if prominent {
+                button.bezelColor = .controlAccentColor
+                button.tintProminence = .primary
+            }
+        } else {
+            button.bezelStyle = .rounded
+        }
+    }
+
     private func makeScrollableTextView(editable: Bool) -> (NSScrollView, NSTextView) {
         let scrollView = NSScrollView(frame: .zero)
         scrollView.hasVerticalScroller = true
-        scrollView.borderType = .bezelBorder
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
         scrollView.autohidesScrollers = true
 
         let textView = NSTextView(frame: .zero)
@@ -265,11 +308,11 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         textView.allowsUndo = editable
         textView.font = NSFont.systemFont(ofSize: 14)
         textView.textColor = .textColor
-        textView.backgroundColor = NSColor.textBackgroundColor
+        textView.drawsBackground = false
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
-        textView.textContainerInset = NSSize(width: 6, height: 8)
+        textView.textContainerInset = NSSize(width: 8, height: 10)
         textView.textContainer?.widthTracksTextView = true
 
         scrollView.documentView = textView
