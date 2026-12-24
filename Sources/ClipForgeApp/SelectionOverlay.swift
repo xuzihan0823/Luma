@@ -49,9 +49,9 @@ final class SelectionOverlayController: NSObject, NSWindowDelegate {
     private var observers: [NSObjectProtocol] = []
     private let escapeMonitor = OverlayEscapeMonitor()
 
-    static func select(screenFrame: CGRect, frozenImage: CGImage? = nil) async throws -> CGRect {
+    static func select(screenFrame: CGRect, frozenImage: CGImage? = nil, showHint: Bool = false) async throws -> CGRect {
         let controller = SelectionOverlayController()
-        return try await controller.present(screenFrame: screenFrame, frozenImage: frozenImage)
+        return try await controller.present(screenFrame: screenFrame, frozenImage: frozenImage, showHint: showHint)
     }
 
     static func makeOverlayPanel(contentRect: CGRect) -> NSPanel {
@@ -75,7 +75,7 @@ final class SelectionOverlayController: NSObject, NSWindowDelegate {
         return panel
     }
 
-    private func present(screenFrame: CGRect, frozenImage: CGImage?) async throws -> CGRect {
+    private func present(screenFrame: CGRect, frozenImage: CGImage?, showHint: Bool) async throws -> CGRect {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CGRect, Error>) in
             self.continuation = continuation
 
@@ -84,6 +84,7 @@ final class SelectionOverlayController: NSObject, NSWindowDelegate {
 
             let view = SelectionOverlayView(frame: CGRect(origin: .zero, size: screenFrame.size))
             view.frozenImage = frozenImage
+            if showHint { view.showGuideHint() }
             view.onComplete = { [weak self] rect in
                 self?.finish(with: rect)
             }
@@ -202,6 +203,40 @@ final class SelectionOverlayView: NSView {
     private let dimLayer = CAShapeLayer()
     private let borderLayer = CAShapeLayer()
     private let sizeLabel = NSTextField(labelWithString: "")
+    private(set) var guideHint: NSView?
+
+    func showGuideHint() {
+        let label = NSTextField(labelWithString: "2 / 4     拖动鼠标框选，松开完成截图     Esc 取消")
+        label.font = .systemFont(ofSize: 14, weight: .medium)
+        label.sizeToFit()
+        let size = CGSize(width: label.frame.width + 44, height: label.frame.height + 24)
+        let frame = CGRect(x: bounds.midX - size.width / 2, y: bounds.maxY - size.height - 60,
+                           width: size.width, height: size.height)
+        let hint = NSView(frame: frame)
+        hint.wantsLayer = true
+        hint.layer?.zPosition = 10
+        hint.layer?.cornerRadius = size.height / 2
+        hint.layer?.masksToBounds = true
+        if #available(macOS 26, *) {
+            let glass = NSGlassEffectView(frame: hint.bounds)
+            glass.cornerRadius = size.height / 2
+            hint.addSubview(glass)
+        } else {
+            let effect = NSVisualEffectView(frame: hint.bounds)
+            effect.material = .hudWindow
+            effect.state = .active
+            hint.addSubview(effect)
+        }
+        label.setFrameOrigin(CGPoint(x: 22, y: 12))
+        hint.addSubview(label)
+        guideHint = hint
+        addSubview(hint)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if guideHint != nil, frame.contains(point) { return self }
+        return super.hitTest(point)
+    }
 
     private static let disabledActions: [String: CAAction] = [
         "bounds": NSNull(),
@@ -376,6 +411,8 @@ final class SelectionOverlayView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        guideHint?.removeFromSuperview()
+        guideHint = nil
         NSCursor.crosshair.set()
         startPoint = convert(event.locationInWindow, from: nil)
         selection = .zero

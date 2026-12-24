@@ -33,7 +33,12 @@ struct SettingsFeedback: Equatable {
 
 @MainActor
 final class SettingsViewModel: ObservableObject {
-    @Published var selectedTab: SettingsTab = .general
+    weak var regionPicker: NSView?
+    weak var providerPicker: NSView?
+    var onGuidedTranslationSaved: (() -> Void)?
+    @Published var selectedTab: SettingsTab = .general {
+        didSet { if selectedTab != .translation { onGuidedTranslationSaved = nil } }
+    }
 
     // General
     @Published var defaultSaveDirectoryPath: String?
@@ -183,13 +188,17 @@ final class SettingsViewModel: ObservableObject {
 
     // MARK: - HotKeys
 
-    func saveHotKeys() {
-        let preferences = HotKeyPreferences(
+    var currentHotKeys: HotKeyPreferences {
+        HotKeyPreferences(
             region: regionHotKey,
             display: displayHotKey,
             window: windowHotKey,
             longCapture: longCaptureHotKey
         )
+    }
+
+    func saveHotKeys() {
+        let preferences = currentHotKeys
         guard !preferences.hasDuplicates else {
             hotKeyStatus = SettingsFeedback(message: "每个功能必须使用不同的快捷键。", isError: true)
             return
@@ -290,6 +299,9 @@ final class SettingsViewModel: ObservableObject {
         openAIModel = snapshot.openAIModel
         translationStatus = SettingsFeedback(message: "翻译设置已保存并立即生效。", isError: false)
         onTranslationSettingsChanged?()
+        let completion = onGuidedTranslationSaved
+        onGuidedTranslationSaved = nil
+        completion?()
     }
 
     private func currentKey(for settings: TranslationSettings) throws -> String {
@@ -377,29 +389,51 @@ final class SettingsViewModel: ObservableObject {
 }
 
 @MainActor
-final class SettingsWindowController: NSObject {
-    private let viewModel: SettingsViewModel
-    private var window: NSWindow?
+final class SettingsWindowController: NSObject, NSWindowDelegate {
+    let viewModel: SettingsViewModel
+    private(set) var window: NSWindow?
+    private weak var loweredPreview: NSWindow?
 
-    init(
+    convenience init(
         hotKeyManager: GlobalHotKeyManager,
         onTranslationSettingsChanged: (() -> Void)? = nil
     ) {
-        self.viewModel = SettingsViewModel(
+        self.init(viewModel: SettingsViewModel(
             hotKeyManager: hotKeyManager,
             onTranslationSettingsChanged: onTranslationSettingsChanged
-        )
+        ))
+    }
+
+    init(viewModel: SettingsViewModel) {
+        self.viewModel = viewModel
         super.init()
     }
 
-    func show(tab: SettingsTab? = nil) {
-        viewModel.reloadAll()
+    func show(tab: SettingsTab? = nil, above preview: NSWindow? = nil) {
+        let window = prepareWindow(tab: tab, above: preview)
+        window.makeKeyAndOrderFront(nil)
+        window.layoutIfNeeded()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func prepareWindow(tab: SettingsTab?, above preview: NSWindow?) -> NSWindow {
+        // An unsuccessful guide step must leave the editable shortcut selection intact.
+        if window?.isVisible != true { viewModel.reloadAll() }
         if let tab {
             viewModel.selectedTab = tab
         }
         let window = makeWindowIfNeeded()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if let preview, preview.level == .floating {
+            loweredPreview = preview
+            preview.level = .normal
+        }
+        return window
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        viewModel.onGuidedTranslationSaved = nil
+        loweredPreview?.level = .floating
+        loweredPreview = nil
     }
 
     private func makeWindowIfNeeded() -> NSWindow {
@@ -419,6 +453,7 @@ final class SettingsWindowController: NSObject {
             defer: false
         )
         window.title = "Luma 设置"
+        window.delegate = self
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
@@ -785,6 +820,7 @@ private struct TranslationSettingsTabView: View {
                         Text(kind.displayName).tag(kind)
                     }
                 }
+                .background(SpotlightAnchor { viewModel.providerPicker = $0 })
 
                 switch viewModel.translationProvider {
                 case .apple:

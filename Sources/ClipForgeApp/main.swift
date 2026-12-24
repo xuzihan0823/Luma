@@ -4,7 +4,7 @@ import ClipForgeCore
 
 @main
 @MainActor
-final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     static func main() {
         let application = NSApplication.shared
         let delegate = ClipForgeAppDelegate()
@@ -22,6 +22,9 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     private var screenParametersObserver: NSObjectProtocol?
     private static let retentionKey = "ClipForge.historyRetentionDays"
     private static let retentionStartKey = "ClipForge.historyRetentionStart"
+    private let firstRun = FirstRunProgress()
+    private lazy var guide = SpotlightGuide()
+    private var guideStep: GuideStep?
     private var retentionDays: Int { UserDefaults.standard.object(forKey: Self.retentionKey) as? Int ?? 7 }
     private lazy var resultActions = ResultActions(
         onOpenTranslationSettings: { [weak self] in
@@ -56,6 +59,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         assetStore = store
         let provider = ScreenCaptureProvider(
             assetDirectory: assetRoot,
+            showRegionHint: { [weak self] in self?.guideStep == .selecting },
             onLongCaptureAction: { [weak self] action in
                 self?.pendingLongCaptureAction = action
             }
@@ -92,7 +96,8 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         statusItem.button?.title = ""
         statusItem.button?.toolTip = "Luma"
         statusItem.menu = makeMenu()
-        if UserDefaults.standard.object(forKey: Self.retentionStartKey) == nil {
+        let existingInstall = UserDefaults.standard.object(forKey: Self.retentionStartKey) != nil
+        if !existingInstall {
             UserDefaults.standard.set(Date(), forKey: Self.retentionStartKey)
         }
         historyTask = Task { [weak self] in
@@ -102,7 +107,10 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
             }
         }
 
-        if !CGPreflightScreenCaptureAccess(),
+        let authorized = CGPreflightScreenCaptureAccess()
+        if firstRun.shouldStart(existingInstall: existingInstall, authorized: authorized) {
+            startGuide()
+        } else if !authorized,
            !UserDefaults.standard.bool(forKey: PermissionGuideController.didShowUserDefaultsKey) {
             permissionGuide.show()
         }
@@ -129,6 +137,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if guideStep != nil { guide.hide() }
         if let screenParametersObserver {
             NotificationCenter.default.removeObserver(screenParametersObserver)
             self.screenParametersObserver = nil
@@ -139,6 +148,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
 
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.delegate = self
         menu.addItem(NSMenuItem(title: "区域截图", action: #selector(captureRegion), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "全屏截图", action: #selector(captureDisplay), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "窗口截图", action: #selector(captureWindow), keyEquivalent: ""))
@@ -151,6 +161,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         menu.addItem(NSMenuItem(title: "模糊最近截图", action: #selector(blurLatest), keyEquivalent: "b"))
         menu.addItem(withTitle: "截图历史", action: nil, keyEquivalent: "").submenu = historyMenu
         menu.addItem(NSMenuItem(title: "屏幕录制权限设置…", action: #selector(showPermissionGuide), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "使用引导…", action: #selector(startGuide), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ","))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "退出 Luma", action: #selector(terminate), keyEquivalent: "q"))
@@ -162,6 +173,10 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
             }
         }
         return menu
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        if guideStep == .menu { exitGuide() }
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -208,7 +223,24 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     }
 
     private func performCapture(_ command: CaptureCommand) async {
+        let guided = guideStep == .shortcuts && command == .region
+        if guided {
+            guard prepareTrialCapture() else { return }
+        } else if guideStep != nil, guideStep != .selecting {
+            exitGuide()
+        }
         guard let asset = await coordinator.start(command) else {
+            if guided, guideStep == .selecting {
+                guideStep = nil
+                if coordinator.lastError == .permissionDenied {
+                    requestGuidePermission()
+                    return
+                }
+                if coordinator.lastError == .cancelled {
+                    showShortcutGuide(message: "已取消截图。点「保存并试截」重新框选，也可以按 Esc 退出引导。")
+                    return
+                }
+            }
             if command == .longCapture, coordinator.lastError != .busy { pendingLongCaptureAction = .preview }
             switch coordinator.lastError {
             case .permissionDenied: permissionGuide.show()
@@ -225,6 +257,14 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         case .save: resultActions.saveImage(asset: asset)
         case .pin: pinWindowManager.show(asset: asset)
         case .ocr: resultActions.recognizeText(asset: asset)
+        }
+        if guided, guideStep == .selecting {
+            firstRun.mark(.completed)
+            if resultToolbar.activeAssetID == asset.id {
+                showResultGuide()
+            } else {
+                exitGuide()
+            }
         }
         await refreshHistory()
     }
@@ -360,15 +400,115 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     @objc private func openHotKeys() { showSettings(tab: .hotKeys) }
 
     private func showSettings(tab: SettingsTab?) {
+        if guideStep != nil { exitGuide() }
         settingsWindow.show(tab: tab)
     }
 
     @objc private func showPermissionGuide() {
+        if guideStep != nil { exitGuide() }
         permissionGuide.show()
     }
 
     @objc private func terminate() {
         NSApp.terminate(nil)
+    }
+
+    // MARK: - First run
+
+    @objc private func startGuide() {
+        switch coordinator.state {
+        case .checkingPermission, .selecting, .capturing, .processing: return
+        default: break
+        }
+        if guideStep != nil { exitGuide() }
+        if CGPreflightScreenCaptureAccess() {
+            showShortcutGuide()
+        } else {
+            requestGuidePermission()
+        }
+    }
+
+    private func requestGuidePermission() {
+        firstRun.mark(.waitingForPermission)
+        permissionGuide.show(
+            onReady: { [weak self] in self?.showShortcutGuide() },
+            onLater: { [weak self] in self?.firstRun.mark(.deferred) }
+        )
+    }
+
+    private func exitGuide() {
+        if guideStep == .shortcuts { firstRun.mark(.skipped) }
+        if guideStep == .translation { settingsWindow.viewModel.onGuidedTranslationSaved = nil }
+        guideStep = nil
+        resultToolbar.onTourAction = nil
+        guide.hide()
+    }
+
+    private func showShortcutGuide(message: String? = nil) {
+        guideStep = .shortcuts
+        settingsWindow.show(tab: .hotKeys, above: resultToolbar.previewWindow)
+        let model = settingsWindow.viewModel
+        let text = "选择区域截图快捷键，或直接使用当前组合。开始后拖动鼠标框选内容，松开完成截图。"
+        guide.show(.shortcuts, target: { [weak self] in
+            guard let settings = self?.settingsWindow, settings.viewModel.selectedTab == .hotKeys else { return nil }
+            return settings.viewModel.regionPicker ?? settings.window?.contentView
+        }, message: message ?? model.hotKeyStatus?.message ?? text,
+        next: { [weak self] in self?.captureRegion() }, translate: {}, skip: { [weak self] in self?.exitGuide() })
+    }
+
+    private func prepareTrialCapture() -> Bool {
+        let model = settingsWindow.viewModel
+        if model.currentHotKeys != hotKeyManager.preferences {
+            model.saveHotKeys()
+            if let feedback = model.hotKeyStatus, feedback.isError {
+                showShortcutGuide(message: feedback.message)
+                return false
+            }
+        }
+        guideStep = .selecting
+        guide.hide()
+        settingsWindow.window?.close()
+        return true
+    }
+
+    private func showResultGuide() {
+        guideStep = .result
+        resultToolbar.onTourAction = { [weak self] action in
+            if action == .copy { self?.showMenuGuide() } else { self?.exitGuide() }
+        }
+        guide.show(.result, target: { [weak self] in self?.resultToolbar.toolbarAnchor },
+            message: "点「复制」或按 ⌘C 复制截图。想翻译图片里的文字，可以先设置翻译服务，再点「提取文字」。",
+            next: { [weak self] in self?.showMenuGuide() },
+            translate: { [weak self] in self?.showTranslationGuide() },
+            skip: { [weak self] in self?.exitGuide() })
+    }
+
+    private func showMenuGuide() {
+        guideStep = .menu
+        resultToolbar.onTourAction = nil
+        guide.show(.menu, target: { [weak self] in self?.statusItem.button },
+            message: "点这里可以截图、查看历史、修改设置，也能随时重新打开「使用引导」。",
+            next: { [weak self] in self?.exitGuide() },
+            translate: { [weak self] in self?.showTranslationGuide() },
+            skip: { [weak self] in self?.exitGuide() })
+    }
+
+    private func showTranslationGuide() {
+        guideStep = .translation
+        resultToolbar.onTourAction = nil
+        settingsWindow.show(tab: .translation, above: resultToolbar.previewWindow)
+        settingsWindow.viewModel.onGuidedTranslationSaved = { [weak self] in
+            self?.settingsWindow.window?.close()
+            self?.showMenuGuide()
+        }
+        let hint = ConfiguredTranslationService.isAppleTranslationAvailable
+            ? "Apple 翻译需下载语言包。也可选第三方服务，填入密钥后点「测试翻译」，确认后保存。"
+            : "请选择第三方服务并填写密钥。点「测试翻译」发送示例文字，确认后保存。"
+        guide.show(.translation, target: { [weak self] in
+            guard let settings = self?.settingsWindow, settings.viewModel.selectedTab == .translation else { return nil }
+            return settings.viewModel.providerPicker ?? settings.window?.contentView
+        }, message: hint, next: { [weak self] in self?.guide.hide() },
+        translate: {}, skip: { [weak self] in self?.exitGuide() })
     }
 
     private func makeStatusItemImage() -> NSImage {
