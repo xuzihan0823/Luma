@@ -33,8 +33,6 @@ struct HotKeySettingsTabView: View {
                 }
                 .modifier(SettingsGlassButtonModifier(prominent: true))
             }
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
             .disabled(viewModel.recordingCommand != nil)
         }
     }

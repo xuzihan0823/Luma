@@ -789,6 +789,8 @@ struct SettingsGlassActionBar<Actions: View>: View {
             }
             Spacer(minLength: 8)
             actionButtons
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
         }
         .padding(.horizontal, 20)
         .padding(.top, 8)
