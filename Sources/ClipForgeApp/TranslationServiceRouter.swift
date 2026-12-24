@@ -111,6 +111,8 @@ struct AppleTranslationService: TranslationService {
                 sourceLanguage: resolvedSource,
                 targetLanguage: request.targetLanguage
             )
+        } catch Translation.TranslationError.notInstalled {
+            throw TranslationError.failed("请到「系统设置 → 通用 → 语言与地区 → 翻译语言」下载所需语言包，或切换翻译服务。")
         } catch is CancellationError {
             throw TranslationError.cancelled
         } catch {
