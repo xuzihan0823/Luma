@@ -5,11 +5,13 @@ public struct OCRLine: Sendable, Equatable {
     public let text: String
     public let normalizedBounds: CGRect
     public let confidence: Float
+    public let originalText: String
 
-    public init(text: String, normalizedBounds: CGRect, confidence: Float) {
+    public init(text: String, normalizedBounds: CGRect, confidence: Float, originalText: String? = nil) {
         self.text = text
         self.normalizedBounds = normalizedBounds
         self.confidence = confidence
+        self.originalText = originalText ?? text
     }
 }
 
@@ -31,8 +33,8 @@ public enum OCRTextLayout {
 
         let hasUsableGeometry = nonEmpty.contains { $0.normalizedBounds.width > 0 && $0.normalizedBounds.height > 0 }
         guard hasUsableGeometry else {
-            let original = nonEmpty.map(\.text).joined(separator: "\n")
-            return Output(original: original, smart: original)
+            let original = nonEmpty.map(\.originalText).joined(separator: "\n")
+            return Output(original: original, smart: nonEmpty.map(\.text).joined(separator: "\n"))
         }
 
         let boxes = nonEmpty.enumerated().map { index, line in
@@ -41,7 +43,7 @@ public enum OCRTextLayout {
 
         let rows = groupIntoVisualRows(boxes)
         let original = rows.map { row in
-            row.boxes.map { nonEmpty[$0.index].text }.joined(separator: row.hasTabularGap ? "\t" : " ")
+            row.boxes.map { nonEmpty[$0.index].originalText }.joined(separator: row.hasTabularGap ? "\t" : " ")
         }.joined(separator: "\n")
         let regions = splitRegions(boxes)
         let smart = regions.count == 1

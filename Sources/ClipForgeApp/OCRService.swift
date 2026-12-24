@@ -171,19 +171,65 @@ struct VisionOCRService: OCRRecognizing {
     }
 
     private static func performRecognition(on image: CGImage, checkCancellation: () throws -> Void) throws -> [OCRLine] {
-        var lines = VisionTileResults<OCRLine>()
+        var result = OCRLineCollector()
         try VisionTile.scan(image, checkCancellation: checkCancellation) { tile, crop in
             let request = makeTextRequest()
             try VNImageRequestHandler(cgImage: crop, options: [:]).perform([request])
-            let observations = (request.results ?? []).compactMap { observation -> OCRLine? in
-                guard let candidate = observation.topCandidates(1).first else { return nil }
-                return OCRLine(text: candidate.string, normalizedBounds: tile.globalBounds(observation.boundingBox),
-                               confidence: candidate.confidence)
+            let observations = request.results ?? []
+            let texts = observations.map { $0.topCandidates(1).first?.string ?? "" }
+            let code = texts.contains { $0.hasPrefix("def ") || $0.hasPrefix("func ") || $0.hasSuffix("{") }
+            let technical = code || texts.contains { $0.contains("://") || $0.contains("@") }
+            let retryHan = texts.contains(where: OCRReading.suspicious)
+            let han = try retryHan ? reread(crop, languages: ["zh-Hans", "zh-Hant", "en-US"], checkCancellation) : []
+            let latin = try technical ? reread(crop, languages: ["en-US"], checkCancellation) : []
+            var lines: [OCRLine] = []
+            for (index, observation) in observations.enumerated() {
+                guard let candidate = observation.topCandidates(1).first else { continue }
+                let box = observation.boundingBox
+                var text = candidate.string
+                if let alternate = matchingText(box, in: han) {
+                    text = OCRReading.repairHan(text, alternative: alternate)
+                }
+                if let alternate = matchingText(box, in: latin) {
+                    let continuation = index > 0 && texts[index - 1].contains("://")
+                    text = OCRReading.technical(text, alternative: alternate, code: code, urlContinuation: continuation)
+                }
+                if code && (text.contains("›") || text.contains("‹")) {
+                    let ascii = text.replacingOccurrences(of: "›", with: ">").replacingOccurrences(of: "‹", with: "<")
+                    if observation.topCandidates(3).contains(where: { $0.string == ascii }) { text = ascii }
+                }
+                lines.append(OCRLine(text: text, normalizedBounds: tile.globalBounds(box),
+                                     confidence: candidate.confidence, originalText: candidate.string))
             }
-            lines.append(observations, bounds: \.normalizedBounds) {
-                ($0.text.count, $0.confidence) > ($1.text.count, $1.confidence)
-            }
+            result.append(lines, horizontal: tile.size.width > tile.rect.width)
         }
-        return lines.values
+        return result.lines
+    }
+
+    private static func reread(_ image: CGImage, languages: [String],
+                               _ check: () throws -> Void) throws -> [VNRecognizedTextObservation] {
+        try check()
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = languages
+        request.usesLanguageCorrection = languages.count > 1
+        request.automaticallyDetectsLanguage = false
+        // Missing language assets must not discard a successful first pass.
+        do {
+            try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+            return request.results ?? []
+        } catch {
+            return []
+        }
+    }
+
+    private static func matchingText(_ box: CGRect, in results: [VNRecognizedTextObservation]) -> String? {
+        let match = results.first { other in
+            let rect = other.boundingBox
+            let shared = box.intersection(rect)
+            return !shared.isEmpty && shared.height >= 0.65 * max(box.height, rect.height)
+                && shared.width >= 0.75 * max(box.width, rect.width)
+        }
+        return match?.topCandidates(1).first?.string
     }
 }
