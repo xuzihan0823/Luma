@@ -156,3 +156,42 @@ func captureHistoryPreview() async throws {
     #expect(history.first { $0.id == source.redactedFromID }?.redactionLabel == "较早打码版")
     #expect(history.first { $0.id == source.id }?.redactionLabel == "打码版")
 }
+
+@Test("Settings and menu share the saved retention and only clean up after confirmation")
+@MainActor func sharedHistoryRetention() throws {
+    let suite = "Luma.Retention.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let key = "ClipForge.historyRetentionDays"
+    #expect(HistoryRetention(defaults: defaults).days == 7)
+    #expect(defaults.object(forKey: key) == nil)
+    #expect(HistoryRetention.options.map { HistoryRetention.label($0) } == ["1 天", "7 天", "30 天", "永久保留"])
+
+    defaults.set(30, forKey: key)
+    var prompts: [Int] = []
+    var changes: [Int] = []
+    let retention = HistoryRetention(defaults: defaults, confirm: {
+        prompts.append($0)
+        return $0 == 1
+    }, onChange: { changes.append(defaults.integer(forKey: key)) })
+    let settings = SettingsViewModel(hotKeyManager: GlobalHotKeyManager(), historyRetention: retention,
+                                     translationDefaults: defaults)
+    #expect(settings.historyRetention.days == 30)
+    settings.historyRetention.select(7)
+    #expect(prompts == [7] && changes.isEmpty)
+    #expect(retention.days == 30 && defaults.integer(forKey: key) == 30)
+
+    retention.select(0)
+    settings.historyRetention.select(0)
+    settings.historyRetention.select(-1)
+    #expect(prompts == [7] && changes == [0])
+    #expect(settings.historyRetention.days == 0)
+    #expect(HistoryRetention(defaults: defaults).days == 0)
+
+    settings.historyRetention.select(1)
+    #expect(retention.days == 1)
+    retention.select(7)
+    #expect(prompts == [7, 1] && changes == [0, 1, 7])
+    #expect(settings.historyRetention.days == 7)
+    #expect(HistoryRetention(defaults: defaults).days == 7)
+}
