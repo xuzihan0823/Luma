@@ -6,11 +6,7 @@ import ClipForgeCore
 @MainActor
 final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
     private let viewModel: BlurEditorViewModel
-    private let tools = NSToolbarItemGroup(
-        itemIdentifier: .init("redaction.tools"),
-        titles: BlurEditorTool.allCases.map(\.title),
-        selectionMode: .selectOne, labels: nil, target: nil, action: nil
-    )
+    private let tools = NSToolbarItem(itemIdentifier: .init("redaction.tools"))
     private let style = NSToolbarItem(itemIdentifier: .init("redaction.style"))
     private let popup = NSPopUpButton()
     private let parameters = NSToolbarItem(itemIdentifier: .init("redaction.parameters"))
@@ -21,9 +17,7 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         super.init()
 
         tools.label = "绘制工具"
-        tools.controlRepresentation = .expanded
-        tools.target = self
-        tools.action = #selector(selectTool)
+        tools.view = NSHostingView(rootView: RedactionToolPicker(viewModel: viewModel))
         tools.autovalidates = false
 
         style.label = "遮蔽样式"
@@ -32,6 +26,7 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         popup.toolTip = "选择遮蔽样式"
         popup.target = self
         popup.action = #selector(selectStyle)
+        popup.wantsLayer = true
         popup.sizeToFit()
         style.view = popup
         style.autovalidates = false
@@ -58,11 +53,9 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         }.store(in: &subscriptions)
 
         // Selection changes on the canvas and loading another image also update the toolbar.
-        viewModel.$tool.sink { [weak self] tool in
-            self?.tools.selectedIndex = BlurEditorTool.allCases.firstIndex(of: tool) ?? -1
-        }.store(in: &subscriptions)
-        viewModel.$styleKind.sink { [weak self] kind in
+        viewModel.$styleKind.removeDuplicates().sink { [weak self] kind in
             self?.popup.selectItem(withTitle: kind.title)
+            self?.animateStyleChange()
         }.store(in: &subscriptions)
         viewModel.$isExporting.sink { [weak self] exporting in
             self?.tools.isEnabled = !exporting
@@ -91,16 +84,104 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         [tools, style, parameters].first { $0.itemIdentifier == identifier }
     }
 
-    @objc private func selectTool() {
-        let index = tools.selectedIndex
-        guard !viewModel.isExporting, BlurEditorTool.allCases.indices.contains(index) else { return }
-        viewModel.tool = BlurEditorTool.allCases[index]
+    private func animateStyleChange() {
+        guard popup.window?.isVisible == true, let layer = popup.layer,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+
+        // Scale around the button's center without moving its menu anchor or hit area.
+        let bounce = CAKeyframeAnimation(keyPath: "transform")
+        let x = layer.bounds.width * (0.5 - layer.anchorPoint.x)
+        let y = layer.bounds.height * (0.5 - layer.anchorPoint.y)
+        bounce.values = [1.0, 0.9, 1.04, 1.0].map { (scale: CGFloat) in
+            var transform = CATransform3DMakeScale(scale, scale, 1)
+            transform.m41 = x * (1 - scale)
+            transform.m42 = y * (1 - scale)
+            return NSValue(caTransform3D: transform)
+        }
+        bounce.keyTimes = [0, 0.24, 0.64, 1]
+        bounce.duration = 0.30
+        bounce.timingFunctions = [.init(name: .easeOut), .init(name: .easeInEaseOut), .init(name: .easeInEaseOut)]
+        layer.add(bounce, forKey: "styleChange")
+
+        layer.cornerRadius = layer.bounds.height / 2
+        let glow = CAKeyframeAnimation(keyPath: "backgroundColor")
+        let accent = NSColor.controlAccentColor
+        glow.values = [0, 0.23, 0].map { accent.withAlphaComponent($0).cgColor }
+        glow.keyTimes = [0, 0.32, 1]
+        glow.duration = 0.34
+        layer.add(glow, forKey: "styleHighlight")
     }
 
     @objc private func selectStyle() {
         let index = popup.indexOfSelectedItem
         guard !viewModel.isExporting, BlurStyleKind.allCases.indices.contains(index) else { return }
         viewModel.selectStyleKind(BlurStyleKind.allCases[index])
+    }
+}
+
+struct RedactionToolPicker: View {
+    @ObservedObject var viewModel: BlurEditorViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var direction
+    private let segmentWidth: CGFloat = 50
+
+    var body: some View {
+        let index = BlurEditorTool.allCases.firstIndex(of: viewModel.tool) ?? 0
+        HStack(spacing: 0) {
+            ForEach(BlurEditorTool.allCases) { tool in
+                Button {
+                    guard !viewModel.isExporting else { return }
+                    viewModel.tool = tool
+                } label: {
+                    Text(tool.title)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(viewModel.tool == tool ? Color.white : Color.primary.opacity(0.78))
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.17), value: viewModel.tool)
+                        .frame(width: segmentWidth, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(ToolPressStyle())
+                .accessibilityAddTraits(viewModel.tool == tool ? .isSelected : [])
+            }
+        }
+        .background(alignment: .leading) {
+            selection
+                .frame(width: segmentWidth, height: 28)
+                .keyframeAnimator(initialValue: CGFloat(1), trigger: viewModel.tool) { [reduceMotion] content, stretch in
+                    content.scaleEffect(x: reduceMotion ? 1 : stretch, y: 1)
+                } keyframes: { _ in
+                    CubicKeyframe(1.16, duration: 0.10)
+                    CubicKeyframe(0.97, duration: 0.12)
+                    CubicKeyframe(1, duration: 0.08)
+                }
+                .offset(x: CGFloat(index) * segmentWidth * (direction == .rightToLeft ? -1 : 1))
+                .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.18), value: viewModel.tool)
+                .allowsHitTesting(false)
+        }
+        .padding(.horizontal, 4)
+        .frame(height: 36)
+        .disabled(viewModel.isExporting)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("绘制工具")
+    }
+
+    @ViewBuilder private var selection: some View {
+        if #available(macOS 26, *) {
+            Capsule().fill(Color.accentColor).glassEffect(.regular.tint(.accentColor), in: .capsule)
+        } else {
+            Capsule().fill(Color.accentColor)
+        }
+    }
+}
+
+private struct ToolPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.93 : 1)
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: configuration.isPressed)
     }
 }
 

@@ -48,16 +48,17 @@ import Testing
     panel.subtitle = "3840 × 2160"
     panel.layoutIfNeeded()
     let toolbar = try #require(panel.toolbar)
-    let group = try #require(toolbar.items.compactMap { $0 as? NSToolbarItemGroup }.first)
+    let group = try #require(toolbar.items.first { $0.itemIdentifier.rawValue == "redaction.tools" })
+    let picker = try #require(group.view as? NSHostingView<RedactionToolPicker>)
     let popup = try #require(toolbar.items.compactMap { $0.view as? NSPopUpButton }.first)
     let parameters = try #require(toolbar.items.last?.view)
-    #expect(group.controlRepresentation == .expanded)
+    #expect(picker.fittingSize.height == 36)
     #expect(popup.itemTitles == BlurStyleKind.allCases.map(\.title))
-    #expect(group.subitems.count == BlurEditorTool.allCases.count)
+    let pickerWidth = picker.fittingSize.width
 
-    for (index, tool) in BlurEditorTool.allCases.enumerated() {
+    for tool in BlurEditorTool.allCases {
         model.tool = tool
-        #expect(group.selectedIndex == index)
+        #expect(picker.fittingSize.width == pickerWidth)
         for style in BlurStyleKind.allCases {
             model.styleKind = style
             panel.layoutIfNeeded()
@@ -66,13 +67,33 @@ import Testing
             #expect(toolbar.visibleItems?.count == toolbar.items.count)
         }
     }
-    group.selectedIndex = 1
-    #expect(NSApp.sendAction(try #require(group.action), to: group.target, from: group))
-    #expect(model.tool == .rectangle)
+
+    func tap(_ tool: BlurEditorTool) throws {
+        let index = try #require(BlurEditorTool.allCases.firstIndex(of: tool))
+        let x = picker.bounds.width * (CGFloat(index) + 0.5) / CGFloat(BlurEditorTool.allCases.count)
+        let location = picker.convert(NSPoint(x: x, y: picker.bounds.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(
+                with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            panel.sendEvent(event)
+        }
+    }
+
+    // AppKit only dispatches toolbar clicks to a window that has been ordered in.
+    panel.alphaValue = 0
+    panel.hidesOnDeactivate = false
+    panel.orderFrontRegardless()
     panel.layoutIfNeeded()
-    #expect(parameters.fittingSize.width == 160)
+    for tool in [BlurEditorTool.smart, .brush, .rectangle] {
+        try tap(tool)
+        #expect(model.tool == tool)
+    }
     model.isExporting = true
     #expect(!group.isEnabled && !popup.isEnabled)
+    try tap(.brush)
+    #expect(model.tool == .rectangle)
     model.isExporting = false
     #expect(group.isEnabled && popup.isEnabled)
     withExtendedLifetime(controller) {}
