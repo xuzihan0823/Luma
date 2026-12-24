@@ -2,6 +2,18 @@ import AppKit
 import CoreGraphics
 import ClipForgeCore
 
+extension CaptureAsset {
+    var redactionLabel: String? {
+        if hasRedactedExport == true { return redactedFromID == nil ? "打码前原图" : "较早打码版" }
+        return redactedFromID == nil ? nil : "打码版"
+    }
+
+    var previewTitle: String {
+        guard let redactionLabel else { return mode.displayName }
+        return "\(mode.displayName) · \(redactionLabel)"
+    }
+}
+
 @MainActor
 final class ResultActions {
     private enum ResultActionError: LocalizedError {
@@ -18,6 +30,9 @@ final class ResultActions {
         }
     }
 
+    // A pin, preview or latestAsset can still hold a snapshot from before the export.
+    private var redactionSources = Set<UUID>()
+    private let confirmEarlierVersion: @MainActor (CaptureAsset, String) -> Bool
     private let ocrService: any OCRRecognizing
     let ocrResultPanel: OCRResultPanelController
     let translationResultPanel: TranslationResultPanelController
@@ -32,8 +47,10 @@ final class ResultActions {
         onOpenTranslationSettings: (() -> Void)? = nil,
         ocrService: any OCRRecognizing = VisionOCRService(),
         ocrResultPanel: OCRResultPanelController? = nil,
-        translationResultPanel: TranslationResultPanelController? = nil
+        translationResultPanel: TranslationResultPanelController? = nil,
+        confirmEarlierVersion: @escaping @MainActor (CaptureAsset, String) -> Bool = ResultActions.confirmExport
     ) {
+        self.confirmEarlierVersion = confirmEarlierVersion
         self.ocrService = ocrService
         self.ocrResultPanel = ocrResultPanel ?? OCRResultPanelController()
         self.translationResultPanel = translationResultPanel ?? TranslationResultPanelController(onOpenSettings: onOpenTranslationSettings)
@@ -48,12 +65,37 @@ final class ResultActions {
         }
     }
 
+    func protectRedactionSource(_ id: UUID) {
+        redactionSources.insert(id)
+    }
+
+    func forgetRemovedSources(_ ids: Set<UUID>) {
+        redactionSources.subtract(ids)
+    }
+
+    private func allowExport(_ asset: CaptureAsset, action: String) -> Bool {
+        guard asset.hasRedactedExport == true || redactionSources.contains(asset.id) else { return true }
+        return confirmEarlierVersion(asset, action)
+    }
+
+    private static func confirmExport(_ asset: CaptureAsset, action: String) -> Bool {
+        let version = asset.redactedFromID == nil ? "打码前的原图" : "较早的打码版本"
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "仍要\(action)\(version)？"
+        alert.informativeText = "这张图不包含后续添加的遮蔽，可能显示敏感信息。请确认图片内容后再操作。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "仍然\(action)")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     func refreshTranslationSettings() {
         translationResultPanel.refreshTranslationSettings(resetTargetLanguage: true)
     }
 
     @discardableResult
     func copyImage(asset: CaptureAsset) -> Bool {
+        guard allowExport(asset, action: "复制") else { return false }
         do {
             let data = try imageData(asset: asset)
             let pasteboard = NSPasteboard.general
@@ -70,6 +112,7 @@ final class ResultActions {
 
     @discardableResult
     func saveImage(asset: CaptureAsset) -> Bool {
+        guard allowExport(asset, action: "保存") else { return false }
         do {
             let data = try imageData(asset: asset)
             let panel = NSSavePanel()

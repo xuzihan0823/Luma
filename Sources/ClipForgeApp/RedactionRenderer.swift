@@ -208,7 +208,8 @@ final class RedactionRenderer {
             pixelHeight: rendered.height,
             scale: asset.scale,
             colorSpaceName: asset.colorSpaceName,
-            fileURL: url
+            fileURL: url,
+            redactedFromID: asset.id
         )
     }
 

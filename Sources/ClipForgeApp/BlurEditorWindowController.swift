@@ -59,6 +59,7 @@ struct SmartRedactionTarget: Identifiable, Equatable {
 final class BlurEditorWindowController: NSObject, NSWindowDelegate {
     private let assetStore: AssetStore
     private let resultActions: ResultActions
+    private let onHistoryChanged: (() -> Void)?
     private let onPinAsset: ((CaptureAsset) -> Void)?
     private let onCompleted: ((CaptureAsset) -> Void)?
     private let viewModel = BlurEditorViewModel()
@@ -75,11 +76,13 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
     init(
         assetStore: AssetStore,
         resultActions: ResultActions,
+        onHistoryChanged: (() -> Void)? = nil,
         onPinAsset: ((CaptureAsset) -> Void)? = nil,
         onCompleted: ((CaptureAsset) -> Void)? = nil
     ) {
         self.assetStore = assetStore
         self.resultActions = resultActions
+        self.onHistoryChanged = onHistoryChanged
         self.onPinAsset = onPinAsset
         self.onCompleted = onCompleted
         super.init()
@@ -181,12 +184,25 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
             do {
                 try await RedactionRenderer.withExportedAsset(asset, document: document) { rendered in
                     switch action {
-                    case .copy:
-                        if self.resultActions.copyImage(asset: rendered) { self.showCopyFeedback() }
-                    case .save:
-                        self.resultActions.saveImage(asset: rendered)
+                    case .copy, .save:
+                        let success = action == .copy
+                            ? self.resultActions.copyImage(asset: rendered)
+                            : self.resultActions.saveImage(asset: rendered)
+                        guard success else { return }
+                        if action == .copy { self.showCopyFeedback() }
+                        guard !document.items.isEmpty else { return }
+                        self.resultActions.protectRedactionSource(asset.id)
+                        do {
+                            try await self.assetStore.markRedactionSource(asset.id)
+                            self.onHistoryChanged?()
+                        } catch {
+                            if !Task.isCancelled {
+                                self.showError(title: "打码图已导出，但无法标记历史原图", message: error.localizedDescription)
+                            }
+                        }
                     case .pin, .done:
                         let result = document.items.isEmpty ? asset : try await self.assetStore.register(rendered)
+                        if !document.items.isEmpty { self.resultActions.protectRedactionSource(asset.id) }
                         try Task.checkCancellation()
                         self.close()
                         if action == .pin { self.onPinAsset?(result) } else { self.onCompleted?(result) }

@@ -104,3 +104,55 @@ func captureHistoryPreview() async throws {
     let failed = await HistoryImageLoader.shared.image(for: asset, thumbnail: true)
     #expect(failed == nil)
 }
+
+@Test("Temporary exports protect the original without registering another file, including after restart")
+@MainActor func temporaryRedactionHistory() async throws {
+    let fixture = try HistoryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let original = try await fixture.add(1)
+    #expect(original.redactionLabel == nil)
+    let legacy = try JSONEncoder().encode(original)
+    #expect(!String(decoding: legacy, as: UTF8.self).contains("redactedFromID"))
+    #expect(try JSONDecoder().decode(CaptureAsset.self, from: legacy) == original)
+
+    var prompts: [String] = []
+    let actions = ResultActions(confirmEarlierVersion: { _, action in prompts.append(action); return false })
+    actions.protectRedactionSource(original.id)
+    try await fixture.store.markRedactionSource(original.id)
+    #expect(!actions.copyImage(asset: original))
+    #expect(!actions.saveImage(asset: original))
+    #expect(prompts == ["复制", "保存"])
+
+    let restored = AssetStore(rootURL: fixture.directory)
+    let history = await restored.allAssets()
+    #expect(history.count == 1)
+    let source = try #require(history.first)
+    #expect(source.id == original.id && source.redactionLabel == "打码前原图")
+    let afterRestart = ResultActions(confirmEarlierVersion: { _, action in prompts.append(action); return false })
+    #expect(!afterRestart.copyImage(asset: source))
+    #expect(prompts.count == 3)
+}
+
+@Test("A committed redaction labels both versions atomically and survives another edit")
+@MainActor func redactedHistoryVersions() async throws {
+    let fixture = try HistoryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let original = try await fixture.add(1)
+    let document = RedactionDocument(items: [
+        .init(geometry: .rect(.init(x: 0.2, y: 0.3, width: 0.3, height: 0.3)), style: .solid(.black))
+    ])
+    var source = original
+    for _ in 0..<2 {
+        let input = source
+        try await RedactionRenderer.withExportedAsset(input, document: document) { rendered in
+            #expect(rendered.redactedFromID == input.id)
+            source = try await fixture.store.register(rendered)
+        }
+        #expect(source.redactionLabel == "打码版")
+    }
+    let history = await AssetStore(rootURL: fixture.directory).allAssets()
+    #expect(history.count == 3)
+    #expect(history.first { $0.id == original.id }?.redactionLabel == "打码前原图")
+    #expect(history.first { $0.id == source.redactedFromID }?.redactionLabel == "较早打码版")
+    #expect(history.first { $0.id == source.id }?.redactionLabel == "打码版")
+}

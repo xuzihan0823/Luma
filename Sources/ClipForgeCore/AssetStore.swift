@@ -40,15 +40,19 @@ public actor AssetStore {
         do {
             let file = try stage(asset.fileURL, previous: previous?.fileURL, suffix: "image", id: asset.id, created: &created)
             let thumbnail = try stage(asset.thumbnailURL, previous: previous?.thumbnailURL, suffix: "thumbnail", id: asset.id, created: &created)
-            let managed = CaptureAsset(
+            var managed = CaptureAsset(
                 id: asset.id, createdAt: asset.createdAt, mode: asset.mode,
                 pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight,
                 scale: asset.scale, colorSpaceName: asset.colorSpaceName,
-                fileURL: file, thumbnailURL: thumbnail
+                fileURL: file, thumbnailURL: thumbnail, redactedFromID: asset.redactedFromID
             )
+            managed.hasRedactedExport = previous?.hasRedactedExport ?? asset.hasRedactedExport
             if managed == previous { return managed }
             var updated = assets
             updated[asset.id] = managed
+            if let source = managed.redactedFromID, source != asset.id {
+                updated[source]?.hasRedactedExport = true
+            }
             try commit(updated)
             if let previous { cleanupFiles(for: previous, keeping: managed) }
             return managed
@@ -56,6 +60,13 @@ public actor AssetStore {
             for url in created { try? FileManager.default.removeItem(at: url) }
             throw error
         }
+    }
+
+    public func markRedactionSource(_ id: UUID) throws {
+        guard let asset = assets[id], asset.hasRedactedExport != true else { return }
+        var updated = assets
+        updated[id]?.hasRedactedExport = true
+        try commit(updated)
     }
 
     public func asset(for id: UUID) -> CaptureAsset? {

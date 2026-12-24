@@ -294,6 +294,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
                 resultActions.showError(title: "清理截图历史失败", message: error.localizedDescription)
             }
         }
+        resultActions.forgetRemovedSources(removed)
         await coordinator.restoreLatest(removing: removed)
         let recent = await assetStore.recentAssets(limit: 10)
         historyPanel.refreshIfOpen()
@@ -301,7 +302,8 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         if recent.isEmpty { historyMenu.addItem(withTitle: "暂无截图", action: nil, keyEquivalent: "") }
         for asset in recent {
             let date = asset.createdAt.formatted(date: .abbreviated, time: .standard)
-            let row = historyMenu.addItem(withTitle: "\(date)  ·  \(asset.pixelWidth) × \(asset.pixelHeight)",
+            let version = asset.redactionLabel.map { "  ·  " + $0 } ?? ""
+            let row = historyMenu.addItem(withTitle: "\(date)  ·  \(asset.pixelWidth) × \(asset.pixelHeight)\(version)",
                                           action: #selector(showHistoryItem(_:)), keyEquivalent: "")
             row.representedObject = asset
         }
@@ -395,6 +397,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         let editor = BlurEditorWindowController(
             assetStore: assetStore,
             resultActions: resultActions,
+            onHistoryChanged: { [weak self] in Task { await self?.refreshHistory() } },
             onPinAsset: { [weak self] rendered in
                 guard let self else { return }
                 self.coordinator.useRegisteredAsset(rendered)

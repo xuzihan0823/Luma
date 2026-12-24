@@ -17,6 +17,10 @@ public struct CaptureAsset: Codable, Hashable, Sendable {
     public let colorSpaceName: String
     public let fileURL: URL?
     public let thumbnailURL: URL?
+    // Both keys are absent in older indexes. A temporary export marks its input
+    // without adding its short-lived file to history.
+    public let redactedFromID: UUID?
+    public internal(set) var hasRedactedExport: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -27,7 +31,8 @@ public struct CaptureAsset: Codable, Hashable, Sendable {
         scale: Double,
         colorSpaceName: String = "sRGB",
         fileURL: URL? = nil,
-        thumbnailURL: URL? = nil
+        thumbnailURL: URL? = nil,
+        redactedFromID: UUID? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -38,6 +43,7 @@ public struct CaptureAsset: Codable, Hashable, Sendable {
         self.colorSpaceName = colorSpaceName
         self.fileURL = fileURL
         self.thumbnailURL = thumbnailURL
+        self.redactedFromID = redactedFromID
     }
 }
 

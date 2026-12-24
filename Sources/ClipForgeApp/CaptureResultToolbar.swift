@@ -39,7 +39,7 @@ final class CaptureResultToolbarController: NSObject {
         self.asset = asset
         copyFeedbackTask?.cancel()
         viewModel.justCopied = false
-        viewModel.modeTitle = asset.mode.displayName
+        viewModel.modeTitle = asset.previewTitle
         viewModel.dimensionText = "\(asset.pixelWidth) × \(asset.pixelHeight)"
 
         viewModel.previewImage = loadedImage

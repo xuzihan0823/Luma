@@ -159,7 +159,7 @@ private struct CaptureHistoryView: View {
                             .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
                             .clipShape(RoundedRectangle(cornerRadius: 5))
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(asset.mode.displayName).fontWeight(.medium)
+                            Text(asset.redactionLabel ?? asset.mode.displayName).fontWeight(.medium)
                             Text(asset.createdAt.formatted(date: .numeric, time: .standard))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -180,7 +180,7 @@ private struct CaptureHistoryView: View {
     private func detail(_ asset: CaptureAsset) -> some View {
         VStack(spacing: 0) {
             HStack {
-                Text(asset.mode.displayName).font(.headline)
+                Text(asset.previewTitle).font(.headline)
                 Spacer()
                 Text("\(asset.pixelWidth, format: .number.grouping(.never)) × \(asset.pixelHeight, format: .number.grouping(.never)) px")
                     .monospacedDigit().foregroundStyle(.secondary)
