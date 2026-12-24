@@ -16,13 +16,21 @@ struct VisionTile {
         // Evenly distribute the cuts to avoid a tiny final strip. Adjacent tiles
         // share 512 px so a line, field or code can be seen clear of the cut.
         let count = (length + 1535) / 1536
+        return VisionTile(rect: CGRect(origin: .zero, size: size), size: size).strips(count: count)
+    }
+
+    /// Split within this tile, keeping all child coordinates relative to the original image.
+    func strips(count: Int) -> [VisionTile] {
+        let vertical = rect.height > rect.width
+        let length = Int(max(rect.width, rect.height))
+        let margin = min(256, length / 4)
         return (0..<count).map { index in
-            let start = max(0, length * index / count - 256)
-            let end = min(length, length * (index + 1) / count + 256)
-            let rect = height > width
-                ? CGRect(x: 0, y: start, width: width, height: end - start)
-                : CGRect(x: start, y: 0, width: end - start, height: height)
-            return VisionTile(rect: rect, size: size)
+            let start = max(0, length * index / count - margin)
+            let end = min(length, length * (index + 1) / count + margin)
+            let child = vertical
+                ? CGRect(x: rect.minX, y: rect.minY + CGFloat(start), width: rect.width, height: CGFloat(end - start))
+                : CGRect(x: rect.minX + CGFloat(start), y: rect.minY, width: CGFloat(end - start), height: rect.height)
+            return VisionTile(rect: child, size: size)
         }
     }
 

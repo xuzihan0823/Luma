@@ -6,6 +6,10 @@ import ClipForgeCore
 @MainActor
 final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     static func main() {
+        if CommandLine.arguments.dropFirst().elementsEqual([VisionOCRService.prepareArgument]) {
+            do { try VisionOCRService.prepareModels() } catch { exit(EXIT_FAILURE) }
+            return
+        }
         let application = NSApplication.shared
         let delegate = ClipForgeAppDelegate()
         application.delegate = delegate
@@ -134,13 +138,11 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
             await ScreenCaptureProvider.warmUpDisplayFilterCache()
         }
 
-        Task {
-            try? await Task.sleep(for: .seconds(1))
-            VisionOCRService.warmUp()
-        }
+        VisionOCRService.warmUp()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        VisionOCRService.stopWarmUp()
         if guideStep != nil { guide.hide() }
         if let screenParametersObserver {
             NotificationCenter.default.removeObserver(screenParametersObserver)

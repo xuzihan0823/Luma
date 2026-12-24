@@ -56,3 +56,18 @@ import Testing
     #expect(joined.originalText == "ìJ#ì2* bravo charlie delta echo foxtrot golf")
     #expect(joined.text == "订单记录 bravo charlie delta echo foxtrot golf")
 }
+
+@Test func startupEnglishRereadRequiresMatchingProse() {
+    #expect(OCRReading.preferFastLatin("The morning lignt falls.", alternative: "The morning light falls."))
+    for (primary, other) in [
+        ("Network timeout after 30 seconds.", "Netsvork timeout after 30 seconds."),
+        ("Pay 123 dollars", "Pay 124 dollars"),
+        ("Send mail to dev@example.org", "Send mail to dex@example.org"),
+        ("Open https://example.org today", "Open https://example.com today"),
+        ("Check this file", "Check this pile!"),
+        ("Luma 文字识别 2026", "Luma 文字识别 2025"),
+        ("Read this file", "Read that book")
+    ] {
+        #expect(!OCRReading.preferFastLatin(primary, alternative: other))
+    }
+}

@@ -41,6 +41,21 @@ enum OCRReading {
         return String(prefix) + replacement
     }
 
+    // Revision 2 can mistake Latin letters in English prose. Only substitute a
+    // matching English line, never change numbers, addresses or non-Latin text.
+    static func preferFastLatin(_ text: String, alternative: String) -> Bool {
+        guard text.allSatisfy(\.isASCII), alternative.allSatisfy(\.isASCII),
+              !text.contains("@"), !text.contains("://"),
+              text.utf8.count == alternative.utf8.count,
+              text.split(whereSeparator: \.isWhitespace).count >= 3 else { return false }
+        var changes = 0
+        for (a, b) in zip(text, alternative) where a != b {
+            guard a.isLetter, b.isLetter else { return false }
+            changes += 1
+        }
+        return changes <= max(1, text.utf8.count / 10)
+    }
+
     static func technical(_ text: String, alternative: String, code: Bool, urlContinuation: Bool) -> String {
         guard !alternative.isEmpty else { return text }
         if code && !containsHan(text) {

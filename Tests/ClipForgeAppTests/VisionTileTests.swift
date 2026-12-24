@@ -1,6 +1,7 @@
 import AppKit
 import ClipForgeCore
 import Testing
+import Vision
 @testable import ClipForgeApp
 
 @Test("Vision crops preserve full-image coordinates on both scrolling axes")
@@ -77,4 +78,60 @@ func cancelVisionTiles() throws {
     #expect(lines.count == 100 && targets.textLines.count == 100)
     #expect(Set(lines.map { Int((1 - $0.normalizedBounds.midY) * 100) }) == Set(0..<100))
     #expect(Set(targets.textLines.map { Int($0.bounds.center.y * 100) }) == Set(0..<100))
+}
+
+@Test("Retry crops in an offset tile keep full-image Vision coordinates")
+func retryTileCoordinates() throws {
+    for size in [CGSize(width: 3200, height: 1200), CGSize(width: 1200, height: 3200)] {
+        let tile = try #require(VisionTile.layout(width: Int(size.width), height: Int(size.height)).last)
+        let parts = tile.strips(count: 2)
+        #expect(parts.count == 2)
+        #expect(parts[0].rect.union(parts[1].rect) == tile.rect)
+        let overlap = parts[0].rect.intersection(parts[1].rect)
+        let field = CGRect(x: overlap.midX, y: overlap.midY, width: 100, height: 28)
+        for part in parts {
+            let local = NormalizedRect(field.offsetBy(dx: -part.rect.minX, dy: -part.rect.minY), in: part.rect.size)
+            let mapped = NormalizedRect(visionRect: part.globalBounds(local.visionRect))
+            let rect = mapped.pixelRect(width: Int(size.width), height: Int(size.height))
+            #expect(abs(rect.minX - field.minX) < 0.001)
+            #expect(abs(rect.minY - field.minY) < 0.001)
+        }
+    }
+}
+
+@Test("Dense text with wide margins is recovered and an all-white image stays empty",
+      .enabled(if: ProcessInfo.processInfo.environment["LUMA_VISION_TEST"] == "1"))
+@MainActor func denseMarginVision() async throws {
+    let context = try #require(CGContext(data: nil, width: 2400, height: 1800, bitsPerComponent: 8,
+                                         bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.setFillColor(CGColor.white)
+    context.fill(CGRect(x: 0, y: 0, width: 2400, height: 1800))
+    let service = VisionOCRService()
+    let blank = try #require(context.makeImage())
+    #expect(try await service.recognize(image: blank).isEmpty)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+    for i in 0..<48 {
+        let text = i.isMultiple(of: 2)
+            ? "第 \(i + 1) 行  文本识别与排版测试，Luma 可以提取图片中的中英文内容。"
+            : "Row \(i + 1)   The morning light falls across the library and the garden."
+        (text as NSString).draw(at: NSPoint(x: 38, y: 1800 - (i + 1) * 1800 / 48 + 3),
+            withAttributes: [.font: NSFont.systemFont(ofSize: 25), .foregroundColor: NSColor.black])
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    let lines = try await service.recognize(image: #require(context.makeImage()))
+    #expect(Set(lines.map { Int((1 - $0.normalizedBounds.midY) * 48) }) == Set(0..<48))
+    #expect(lines.allSatisfy { $0.normalizedBounds.maxX < 0.5 })
+}
+
+@Test func startupRecognitionKeepsAccurateChineseAndReturnsToAutomaticLanguageDetection() {
+    let interim = VisionOCRService.makeTextRequest(startup: true)
+    #expect(interim.revision == VNRecognizeTextRequestRevision2)
+    #expect(interim.recognitionLevel == .accurate)
+    #expect(interim.recognitionLanguages.contains("zh-Hans"))
+    #expect(interim.recognitionLanguages.contains("en-US"))
+    let normal = VisionOCRService.makeTextRequest(startup: false)
+    #expect(normal.automaticallyDetectsLanguage)
+    #expect(normal.recognitionLevel == .accurate)
 }

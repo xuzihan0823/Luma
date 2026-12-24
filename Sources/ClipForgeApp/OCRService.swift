@@ -1,5 +1,6 @@
 import ClipForgeCore
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 import os
@@ -42,7 +43,9 @@ struct VisionOCRService: OCRRecognizing {
     static let minProtectedShortEdge = 1400
 
     private static let ocrQueue = DispatchQueue(label: "com.clipforge.ocr", qos: .userInitiated)
-    private static let warmUpState = OSAllocatedUnfairLock(initialState: false)
+    private static let preparationWorker = OSAllocatedUnfairLock<Process?>(initialState: nil)
+    static let prepareArgument = "--prepare-ocr-models"
+    static var isPreparingModels: Bool { preparationWorker.withLock { $0 != nil } }
 
     static func scaledDimensions(width: Int, height: Int) -> (width: Int, height: Int)? {
         guard width > 0, height > 0 else { return nil }
@@ -61,32 +64,58 @@ struct VisionOCRService: OCRRecognizing {
         return (targetWidth, targetHeight)
     }
 
-    /// Pre-loads Vision's text recognition model in the background so the first
-    /// OCR request avoids cold-start latency.
+    // Vision serializes detector work even across different queues in the same process.
+    // Prime revision 2 first. The isolated worker never sees a screenshot or starts AppKit.
     static func warmUp() {
-        let shouldRun = warmUpState.withLock { started -> Bool in
-            guard !started else { return false }
-            started = true
+        guard let executable = Bundle.main.executableURL else { return }
+        let worker = Process()
+        worker.executableURL = executable
+        worker.arguments = [prepareArgument]
+        worker.qualityOfService = .utility
+        worker.terminationHandler = { finished in
+            preparationWorker.withLock { if $0 === finished { $0 = nil } }
+        }
+        let shouldStart = preparationWorker.withLock { active in
+            guard active == nil else { return false }
+            active = worker
             return true
         }
-        guard shouldRun else { return }
-
+        guard shouldStart else { return }
         ocrQueue.async(qos: .utility) {
-            guard let context = CGContext(
-                data: nil,
-                width: 32,
-                height: 16,
-                bitsPerComponent: 8,
-                bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ), let dummyImage = context.makeImage() else {
-                return
+            do {
+                try prepareModels(startup: true)
+                if preparationWorker.withLock({ $0 === worker }) { try worker.run() }
+            } catch {
+                preparationWorker.withLock { if $0 === worker { $0 = nil } }
             }
-            let request = makeTextRequest()
-            let handler = VNImageRequestHandler(cgImage: dummyImage, options: [:])
-            try? handler.perform([request])
         }
+    }
+
+    static func stopWarmUp() {
+        let worker = preparationWorker.withLock { active in
+            defer { active = nil }
+            return active
+        }
+        if let worker, worker.isRunning { worker.terminate() }
+    }
+
+    // A blank image only exercises detection. Real glyphs load both script models.
+    static func prepareModels(startup: Bool = false) throws {
+        guard let context = CGContext(data: nil, width: 880, height: 180, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            throw OCRServiceError.unreadableImage
+        }
+        context.setFillColor(CGColor.white)
+        context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
+        let font = CTFontCreateWithName("PingFangSC-Regular" as CFString, 32, nil)
+        for (index, text) in ["本地文字识别已就绪。", "Local text recognition is ready."].enumerated() {
+            let line = NSAttributedString(string: text, attributes: [.init(kCTFontAttributeName as String): font])
+            context.textPosition = CGPoint(x: 30, y: 40 + index * 70)
+            CTLineDraw(CTLineCreateWithAttributedString(line), context)
+        }
+        guard let image = context.makeImage() else { throw OCRServiceError.unreadableImage }
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([makeTextRequest(startup: startup)])
     }
 
     func recognize(fileURL: URL) async throws -> [OCRLine] {
@@ -153,11 +182,12 @@ struct VisionOCRService: OCRRecognizing {
         return context.makeImage() ?? image
     }
 
-    private static func makeTextRequest() -> VNRecognizeTextRequest {
+    static func makeTextRequest(startup: Bool) -> VNRecognizeTextRequest {
         let request = VNRecognizeTextRequest()
+        if startup { request.revision = VNRecognizeTextRequestRevision2 }
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
-        request.automaticallyDetectsLanguage = true
+        request.automaticallyDetectsLanguage = !startup
 
         if let supported = try? request.supportedRecognitionLanguages() {
             let filtered = preferredLanguages.filter { supported.contains($0) }
@@ -171,50 +201,77 @@ struct VisionOCRService: OCRRecognizing {
     }
 
     private static func performRecognition(on image: CGImage, checkCancellation: () throws -> Void) throws -> [OCRLine] {
+        // Pin one model for the entire capture, including retries and overlapping tiles.
+        let startup = isPreparingModels
         var result = OCRLineCollector()
         try VisionTile.scan(image, checkCancellation: checkCancellation) { tile, crop in
-            let request = makeTextRequest()
-            try VNImageRequestHandler(cgImage: crop, options: [:]).perform([request])
-            let observations = request.results ?? []
-            let texts = observations.map { $0.topCandidates(1).first?.string ?? "" }
-            let code = texts.contains { $0.hasPrefix("def ") || $0.hasPrefix("func ") || $0.hasSuffix("{") }
-            let technical = code || texts.contains { $0.contains("://") || $0.contains("@") }
-            let retryHan = texts.contains(where: OCRReading.suspicious)
-            let han = try retryHan ? reread(crop, languages: ["zh-Hans", "zh-Hant", "en-US"], checkCancellation) : []
-            let latin = try technical ? reread(crop, languages: ["en-US"], checkCancellation) : []
-            var lines: [OCRLine] = []
-            for (index, observation) in observations.enumerated() {
-                guard let candidate = observation.topCandidates(1).first else { continue }
-                let box = observation.boundingBox
-                var text = candidate.string
-                if let alternate = matchingText(box, in: han) {
-                    text = OCRReading.repairHan(text, alternative: alternate)
+            var lines = try read(tile, crop: crop, startup: startup, checkCancellation: checkCancellation)
+            // A large blank margin can make Vision miss every line. Retry just the empty
+            // tile once, with overlap so text crossing the split can be recovered.
+            if lines.isEmpty, max(crop.width, crop.height) >= 1024 {
+                var retry = OCRLineCollector()
+                for part in tile.strips(count: 2) {
+                    try checkCancellation()
+                    guard let subimage = image.cropping(to: part.rect) else { throw OCRServiceError.unreadableImage }
+                    let recovered = try read(part, crop: subimage, startup: startup, checkCancellation: checkCancellation)
+                    retry.append(recovered, horizontal: part.rect.width < tile.rect.width)
                 }
-                if let alternate = matchingText(box, in: latin) {
-                    let continuation = index > 0 && texts[index - 1].contains("://")
-                    text = OCRReading.technical(text, alternative: alternate, code: code, urlContinuation: continuation)
-                }
-                if code && (text.contains("›") || text.contains("‹")) {
-                    let ascii = text.replacingOccurrences(of: "›", with: ">").replacingOccurrences(of: "‹", with: "<")
-                    if observation.topCandidates(3).contains(where: { $0.string == ascii }) { text = ascii }
-                }
-                // Vision ranges apply only to the unchanged first reading.
-                if !code && text == candidate.string {
-                    text = OCRSpacing.restore(candidate, bounds: box, in: crop)
-                }
-                lines.append(OCRLine(text: text, normalizedBounds: tile.globalBounds(box),
-                                     confidence: candidate.confidence, originalText: candidate.string))
+                lines = retry.lines
             }
             result.append(lines, horizontal: tile.size.width > tile.rect.width)
         }
         return result.lines
     }
 
-    private static func reread(_ image: CGImage, languages: [String],
+    private static func read(_ tile: VisionTile, crop: CGImage, startup: Bool,
+                             checkCancellation: () throws -> Void) throws -> [OCRLine] {
+        let request = makeTextRequest(startup: startup)
+        try VNImageRequestHandler(cgImage: crop, options: [:]).perform([request])
+        let observations = request.results ?? []
+        let texts = observations.map { $0.topCandidates(1).first?.string ?? "" }
+        let code = texts.contains { $0.hasPrefix("def ") || $0.hasPrefix("func ") || $0.hasSuffix("{") }
+        let technical = code || texts.contains { $0.contains("://") || $0.contains("@") }
+        let retryHan = !startup && texts.contains(where: OCRReading.suspicious)
+        let retryLatin = technical || (startup && texts.contains { !$0.isEmpty && !OCRReading.containsHan($0) })
+        let han = try retryHan ? reread(crop, languages: ["zh-Hans", "zh-Hant", "en-US"], checkCancellation) : []
+        let latin = try retryLatin ? reread(crop, languages: ["en-US"], fast: startup, checkCancellation) : []
+        var lines: [OCRLine] = []
+        for (index, observation) in observations.enumerated() {
+            guard let candidate = observation.topCandidates(1).first,
+                  !candidate.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let box = observation.boundingBox
+            var text = candidate.string
+            if let alternate = matchingText(box, in: han) {
+                text = OCRReading.repairHan(text, alternative: alternate)
+            }
+            if let alternate = matchingText(box, in: latin) {
+                let continuation = index > 0 && texts[index - 1].contains("://")
+                if startup && !code && OCRReading.preferFastLatin(text, alternative: alternate) {
+                    text = alternate
+                } else {
+                    text = OCRReading.technical(text, alternative: alternate, code: code, urlContinuation: continuation)
+                }
+            }
+            if code && (text.contains("›") || text.contains("‹")) {
+                let ascii = text.replacingOccurrences(of: "›", with: ">").replacingOccurrences(of: "‹", with: "<")
+                if observation.topCandidates(3).contains(where: { $0.string == ascii }) { text = ascii }
+            }
+            // Vision ranges apply only to the unchanged first reading.
+            if !code && text == candidate.string {
+                text = OCRSpacing.restore(candidate, bounds: box, in: crop)
+            }
+            lines.append(OCRLine(text: text, normalizedBounds: tile.globalBounds(box),
+                                 confidence: candidate.confidence, originalText: candidate.string))
+        }
+        return lines
+    }
+
+    private static func reread(_ image: CGImage, languages: [String], fast: Bool = false,
                                _ check: () throws -> Void) throws -> [VNRecognizedTextObservation] {
         try check()
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        if fast { request.revision = VNRecognizeTextRequestRevision2 }
+        request.recognitionLevel = fast ? .fast : .accurate
         request.recognitionLanguages = languages
         request.usesLanguageCorrection = languages.count > 1
         request.automaticallyDetectsLanguage = false
