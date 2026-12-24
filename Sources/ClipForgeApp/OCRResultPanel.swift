@@ -1,38 +1,24 @@
 import AppKit
-import ClipForgeCore
 
 @MainActor
 final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private var panel: NSPanel?
     private(set) var originalText = ""
-    private(set) var translatedText = ""
     private(set) var isRecognizing = false
     private(set) var statusMessage = ""
     private var originalTextView: NSTextView?
-    private var translationTextView: NSTextView?
     private var originalStatusLabel: NSTextField?
     private var ocrProgressIndicator: NSProgressIndicator?
-    private var providerLabel: NSTextField?
-    private var targetLanguagePopup: NSPopUpButton?
     private var copyOriginalButton: NSButton?
-    private var copyTranslationButton: NSButton?
-    private var translateButton: NSButton?
-    private let translationService: (any TranslationService)?
-    private let translationDefaults: UserDefaults
-    private let onOpenSettings: (() -> Void)?
+    private var translateTextButton: NSButton?
+    private var onTranslateText: ((String) -> Void)?
     private var onClose: (() -> Void)?
-    private(set) var translationTask: Task<Void, Never>?
-    private var translationSequence = TranslationRequestSequence()
 
     init(
-        translationService: (any TranslationService)? = nil,
-        translationDefaults: UserDefaults = .standard,
-        onOpenSettings: (() -> Void)? = nil,
+        onTranslateText: ((String) -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
-        self.translationService = translationService
-        self.translationDefaults = translationDefaults
-        self.onOpenSettings = onOpenSettings
+        self.onTranslateText = onTranslateText
         self.onClose = onClose
         super.init()
     }
@@ -41,12 +27,16 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         onClose = handler
     }
 
+    func setOnTranslateText(_ handler: ((String) -> Void)?) {
+        onTranslateText = handler
+        updateActionAvailability()
+    }
+
     func showLoading() {
         let panel = makePanelIfNeeded()
         isRecognizing = true
         originalText = ""
         statusMessage = "正在识别文字…"
-        refreshTranslationSettings(resetTargetLanguage: true)
 
         ocrProgressIndicator?.startAnimation(nil)
         originalStatusLabel?.stringValue = statusMessage
@@ -54,10 +44,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         originalTextView?.isEditable = false
         originalTextView?.textColor = .secondaryLabelColor
         originalTextView?.string = "正在识别文字…"
-        translationTextView?.string = "等待文字识别完成…"
-        copyOriginalButton?.isEnabled = false
-        copyTranslationButton?.isEnabled = false
-        translateButton?.isEnabled = false
+        updateActionAvailability()
 
         present(panel)
     }
@@ -71,8 +58,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         let panel = makePanelIfNeeded()
         isRecognizing = false
         originalText = lines.map(\.text).joined(separator: "\n")
-        statusMessage = "可直接编辑原文"
-        refreshTranslationSettings(resetTargetLanguage: true)
+        statusMessage = "可直接编辑"
 
         ocrProgressIndicator?.stopAnimation(nil)
         originalStatusLabel?.stringValue = statusMessage
@@ -80,7 +66,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         originalTextView?.textColor = .textColor
         originalTextView?.string = originalText
         originalTextView?.isEditable = true
-        updateSourceActionAvailability()
+        updateActionAvailability()
 
         present(panel)
     }
@@ -90,7 +76,6 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         isRecognizing = false
         originalText = ""
         statusMessage = message
-        refreshTranslationSettings(resetTargetLanguage: true)
 
         ocrProgressIndicator?.stopAnimation(nil)
         originalStatusLabel?.stringValue = message
@@ -98,8 +83,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         originalTextView?.textColor = .textColor
         originalTextView?.string = ""
         originalTextView?.isEditable = true
-        translationTextView?.string = message
-        updateSourceActionAvailability()
+        updateActionAvailability()
 
         present(panel)
     }
@@ -107,7 +91,6 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
     func windowWillClose(_ notification: Notification) {
         isRecognizing = false
         ocrProgressIndicator?.stopAnimation(nil)
-        invalidateTranslation()
         onClose?()
     }
 
@@ -116,33 +99,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         let updated = textView.string
         guard updated != originalText else { return }
         originalText = updated
-        updateSourceActionAvailability()
-        invalidateTranslation()
-    }
-
-    @objc func invalidateTranslation() {
-        translationTask?.cancel()
-        translationTask = nil
-        _ = translationSequence.begin()
-        translatedText = ""
-        if isRecognizing {
-            translationTextView?.string = "等待文字识别完成…"
-        } else {
-            translationTextView?.string = "点击“翻译”获取结果。"
-        }
-        copyTranslationButton?.isEnabled = false
-    }
-
-    func refreshTranslationSettings(resetTargetLanguage: Bool = false) {
-        invalidateTranslation()
-        let settings = TranslationSettings.load(from: translationDefaults)
-        providerLabel?.stringValue = "当前翻译服务：\(settings.provider.displayName)"
-        if resetTargetLanguage, let popup = targetLanguagePopup {
-            let languages = TranslationLanguage.targetLanguages
-            if let index = languages.firstIndex(of: settings.targetLanguage) {
-                popup.selectItem(at: index)
-            }
-        }
+        updateActionAvailability()
     }
 
     @objc private func copyOriginal() {
@@ -153,55 +110,11 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         pasteboard.setString(text, forType: .string)
     }
 
-    @objc private func copyTranslation() {
-        guard translatedText.isEmpty == false else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(translatedText, forType: .string)
-    }
-
-    @objc private func openTranslationSettings() {
-        onOpenSettings?()
-    }
-
-    @objc func translateText() {
+    @objc func sendToTranslation() {
         guard !isRecognizing else { return }
-        let sourceText = currentOriginalText()
-        originalText = sourceText
-        let settings = TranslationSettings.load(from: translationDefaults)
-        providerLabel?.stringValue = "当前翻译服务：\(settings.provider.displayName)"
-        let targetLanguage = selectedTargetLanguage() ?? settings.targetLanguage
-        let request = TranslationRequest(
-            sourceText: sourceText,
-            sourceLanguage: settings.sourceLanguage.requestIdentifier,
-            targetLanguage: targetLanguage.rawValue
-        )
-        let requestID = translationSequence.begin()
-        translationTask?.cancel()
-        translatedText = ""
-        copyTranslationButton?.isEnabled = false
-        translationTextView?.string = "翻译中…"
-        let service = translationService ?? ConfiguredTranslationService(
-            overrideConfiguration: .init(settings: settings, apiKey: nil)
-        )
-        translationTask = Task { @MainActor [weak self] in
-            do {
-                try Task.checkCancellation()
-                let result = try await service.translate(request)
-                try Task.checkCancellation()
-                guard let self, self.translationSequence.isCurrent(requestID) else { return }
-                self.translatedText = result.translatedText
-                self.translationTextView?.string = result.translatedText
-                self.copyTranslationButton?.isEnabled = result.translatedText.isEmpty == false
-            } catch is CancellationError {
-                return
-            } catch {
-                guard let self, self.translationSequence.isCurrent(requestID) else { return }
-                self.translatedText = ""
-                self.copyTranslationButton?.isEnabled = false
-                self.translationTextView?.string = "翻译失败：\(error.localizedDescription)"
-            }
-        }
+        let text = currentOriginalText()
+        guard text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { return }
+        onTranslateText?(text)
     }
 
     func setOriginalTextForTesting(_ text: String) {
@@ -219,10 +132,12 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         return originalTextView?.string ?? originalText
     }
 
-    private func updateSourceActionAvailability() {
+    private func updateActionAvailability() {
         let hasText = originalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        copyOriginalButton?.isEnabled = !isRecognizing && hasText
-        translateButton?.isEnabled = !isRecognizing && hasText
+        let enabled = !isRecognizing && hasText
+        copyOriginalButton?.isEnabled = enabled
+        translateTextButton?.isHidden = onTranslateText == nil
+        translateTextButton?.isEnabled = enabled
     }
 
     private func present(_ panel: NSPanel) {
@@ -235,150 +150,96 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         }
     }
 
-    private func selectedTargetLanguage() -> TranslationLanguage? {
-        guard let popup = targetLanguagePopup else { return nil }
-        let languages = TranslationLanguage.targetLanguages
-        let index = popup.indexOfSelectedItem
-        guard languages.indices.contains(index) else { return nil }
-        return languages[index]
-    }
-
     private func makePanelIfNeeded() -> NSPanel {
         if let panel { return panel }
 
         let panel = NSPanel(
-            contentRect: CGRect(x: 0, y: 0, width: 580, height: 540),
+            contentRect: CGRect(x: 0, y: 0, width: 520, height: 380),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
-        panel.title = "Luma OCR"
+        panel.title = "Luma 提取文字"
         panel.delegate = self
         panel.isReleasedWhenClosed = false
-        panel.minSize = CGSize(width: 460, height: 380)
+        panel.minSize = CGSize(width: 400, height: 280)
 
-        let root = NSView(frame: CGRect(x: 0, y: 0, width: 580, height: 540))
+        let root = NSView(frame: CGRect(x: 0, y: 0, width: 520, height: 380))
         let stack = NSStackView(frame: root.bounds.insetBy(dx: 20, dy: 20))
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
         stack.autoresizingMask = [.width, .height]
 
-        let originalHeader = NSStackView()
-        originalHeader.orientation = .horizontal
-        originalHeader.alignment = .centerY
-        originalHeader.spacing = 8
+        let header = NSStackView()
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 8
 
-        let originalLabel = NSTextField(labelWithString: "原文")
-        originalLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        let titleLabel = NSTextField(labelWithString: "识别结果")
+        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
 
         let progressIndicator = NSProgressIndicator()
         progressIndicator.style = .spinning
         progressIndicator.controlSize = .small
         progressIndicator.isDisplayedWhenStopped = false
 
-        let originalStatusLabel = NSTextField(labelWithString: "")
-        originalStatusLabel.font = NSFont.systemFont(ofSize: 12)
-        originalStatusLabel.textColor = .secondaryLabelColor
-        originalStatusLabel.lineBreakMode = .byTruncatingTail
+        let statusLabel = NSTextField(labelWithString: "")
+        statusLabel.font = NSFont.systemFont(ofSize: 12)
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.lineBreakMode = .byTruncatingTail
 
-        let originalHeaderSpacer = NSView()
-        originalHeaderSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let headerSpacer = NSView()
+        headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        originalHeader.addArrangedSubview(originalLabel)
-        originalHeader.addArrangedSubview(progressIndicator)
-        originalHeader.addArrangedSubview(originalStatusLabel)
-        originalHeader.addArrangedSubview(originalHeaderSpacer)
+        header.addArrangedSubview(titleLabel)
+        header.addArrangedSubview(progressIndicator)
+        header.addArrangedSubview(statusLabel)
+        header.addArrangedSubview(headerSpacer)
 
-        let (originalScroll, originalTextView) = makeScrollableTextView(editable: true)
-        originalTextView.delegate = self
+        let (textScroll, textView) = makeScrollableTextView(editable: true)
+        textView.delegate = self
 
-        let translationHeader = NSStackView()
-        translationHeader.orientation = .horizontal
-        translationHeader.alignment = .centerY
-        translationHeader.spacing = 8
-
-        let translationLabel = NSTextField(labelWithString: "译文")
-        translationLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-
-        let providerLabel = NSTextField(labelWithString: "")
-        providerLabel.font = NSFont.systemFont(ofSize: 12)
-        providerLabel.textColor = .secondaryLabelColor
-
-        let settingsButton = NSButton(title: "翻译设置…", target: self, action: #selector(openTranslationSettings))
-        settingsButton.controlSize = .small
-        settingsButton.bezelStyle = .rounded
-
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        translationHeader.addArrangedSubview(translationLabel)
-        translationHeader.addArrangedSubview(providerLabel)
-        translationHeader.addArrangedSubview(spacer)
-        translationHeader.addArrangedSubview(settingsButton)
-
-        let (translationScroll, translationTextView) = makeScrollableTextView(editable: false)
-
-        let targetLabel = NSTextField(labelWithString: "目标语言")
-        targetLabel.font = NSFont.systemFont(ofSize: 12)
-        targetLabel.textColor = .secondaryLabelColor
-
-        let targetPopup = NSPopUpButton()
-        targetPopup.addItems(withTitles: TranslationLanguage.targetLanguages.map(\.displayName))
-        targetPopup.target = self
-        targetPopup.action = #selector(invalidateTranslation)
-
-        let copyButton = NSButton(title: "复制原文", target: self, action: #selector(copyOriginal))
-        let copyTranslationButton = NSButton(title: "复制译文", target: self, action: #selector(copyTranslation))
-        copyTranslationButton.isEnabled = false
-        let translateButton = NSButton(title: "翻译", target: self, action: #selector(translateText))
+        let translateButton = NSButton(title: "翻译此文本…", target: self, action: #selector(sendToTranslation))
         translateButton.bezelStyle = .rounded
-        translateButton.keyEquivalent = "\r"
-        translateButton.keyEquivalentModifierMask = [.command]
-        translateButton.toolTip = "翻译 (⌘↩)"
+        translateButton.isHidden = onTranslateText == nil
+        translateButton.isEnabled = false
+
+        let copyButton = NSButton(title: "复制全文", target: self, action: #selector(copyOriginal))
+        copyButton.bezelStyle = .rounded
+        copyButton.keyEquivalent = "\r"
+        copyButton.keyEquivalentModifierMask = [.command]
+        copyButton.isEnabled = false
 
         let bottomSpacer = NSView()
         bottomSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let buttonStack = NSStackView(views: [
-            targetLabel,
-            targetPopup,
+            translateButton,
             bottomSpacer,
-            copyButton,
-            copyTranslationButton,
-            translateButton
+            copyButton
         ])
         buttonStack.orientation = .horizontal
         buttonStack.alignment = .centerY
         buttonStack.spacing = 8
 
-        stack.addArrangedSubview(originalHeader)
-        stack.addArrangedSubview(originalScroll)
-        stack.addArrangedSubview(translationHeader)
-        stack.addArrangedSubview(translationScroll)
+        stack.addArrangedSubview(header)
+        stack.addArrangedSubview(textScroll)
         stack.addArrangedSubview(buttonStack)
 
-        originalHeader.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        originalScroll.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        translationScroll.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        translationHeader.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        textScroll.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         buttonStack.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        originalScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
-        translationScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
-        originalScroll.heightAnchor.constraint(equalTo: translationScroll.heightAnchor).isActive = true
+        textScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
 
         root.addSubview(stack)
         panel.contentView = root
 
-        self.originalTextView = originalTextView
-        self.translationTextView = translationTextView
-        self.originalStatusLabel = originalStatusLabel
+        self.originalTextView = textView
+        self.originalStatusLabel = statusLabel
         self.ocrProgressIndicator = progressIndicator
-        self.providerLabel = providerLabel
-        self.targetLanguagePopup = targetPopup
         self.copyOriginalButton = copyButton
-        self.copyTranslationButton = copyTranslationButton
-        self.translateButton = translateButton
+        self.translateTextButton = translateButton
         self.panel = panel
         return panel
     }

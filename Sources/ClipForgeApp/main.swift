@@ -158,6 +158,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         menu.addItem(NSMenuItem(title: "复制最近截图", action: #selector(copyLatest), keyEquivalent: "c"))
         menu.addItem(NSMenuItem(title: "保存最近截图", action: #selector(saveLatest), keyEquivalent: "s"))
         menu.addItem(NSMenuItem(title: "提取最近截图文字", action: #selector(ocrLatest), keyEquivalent: "o"))
+        menu.addItem(NSMenuItem(title: "翻译最近截图", action: #selector(translateLatest), keyEquivalent: "t"))
         menu.addItem(NSMenuItem(title: "模糊最近截图", action: #selector(blurLatest), keyEquivalent: "b"))
         menu.addItem(withTitle: "截图历史", action: nil, keyEquivalent: "").submenu = historyMenu
         menu.addItem(NSMenuItem(title: "屏幕录制权限设置…", action: #selector(showPermissionGuide), keyEquivalent: ""))
@@ -181,7 +182,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(pinLatest), #selector(copyLatest), #selector(saveLatest), #selector(ocrLatest), #selector(blurLatest):
+        case #selector(pinLatest), #selector(copyLatest), #selector(saveLatest), #selector(ocrLatest), #selector(translateLatest), #selector(blurLatest):
             return coordinator.latestAsset != nil
         default: return true
         }
@@ -257,6 +258,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         case .save: resultActions.saveImage(asset: asset)
         case .pin: pinWindowManager.show(asset: asset)
         case .ocr: resultActions.recognizeText(asset: asset)
+        case .translate: resultActions.translateImage(asset: asset)
         }
         if guided, guideStep == .selecting {
             firstRun.mark(.completed)
@@ -362,6 +364,11 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     @objc private func ocrLatest() {
         guard let asset = coordinator.latestAsset else { return }
         resultActions.recognizeText(asset: asset)
+    }
+
+    @objc private func translateLatest() {
+        guard let asset = coordinator.latestAsset else { return }
+        resultActions.translateImage(asset: asset)
     }
 
     @objc private func blurLatest() {
@@ -477,7 +484,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
             if action == .copy { self?.showMenuGuide() } else { self?.exitGuide() }
         }
         guide.show(.result, target: { [weak self] in self?.resultToolbar.toolbarAnchor },
-            message: "点「复制」或按 ⌘C 复制截图。想翻译图片里的文字，可以先设置翻译服务，再点「提取文字」。",
+            message: "点「复制」或按 ⌘C 复制截图。想翻译图片里的文字，可以先设置翻译服务，再点「翻译」。",
             next: { [weak self] in self?.showMenuGuide() },
             translate: { [weak self] in self?.showTranslationGuide() },
             skip: { [weak self] in self?.exitGuide() })

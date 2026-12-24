@@ -9,6 +9,7 @@ enum LongCaptureCompletionAction: Sendable, Equatable {
     case save
     case pin
     case ocr
+    case translate
 }
 
 struct LongCaptureOutcome {
@@ -311,7 +312,7 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
             x = visibleFrame.maxX - panelWidth - edgeMargin
         }
 
-        viewModel.compactButtons = panelWidth < 316
+        viewModel.compactButtons = panelWidth < 340
 
         let desiredHeight = min(560, max(380, globalSelectionRect.height))
         let panelSize = CGSize(width: panelWidth.rounded(), height: desiredHeight.rounded())
@@ -342,6 +343,7 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
             case .copy: self.complete(with: .copy)
             case .save: self.complete(with: .save)
             case .ocr: self.complete(with: .ocr)
+            case .translate: self.complete(with: .translate)
             case .blur: break
             case .close: self.cancelCapture()
             }
@@ -800,6 +802,14 @@ private struct LongCaptureSidePreviewView: View {
                 tooltip: "提取文字 (⌘O)"
             ) {
                 viewModel.onAction?(.ocr)
+            }
+
+            LongCaptureSVGActionButton(
+                icon: .translate,
+                title: viewModel.compactButtons ? nil : "翻译",
+                tooltip: "翻译 (⌘T)"
+            ) {
+                viewModel.onAction?(.translate)
             }
         }
         .frame(height: 36)

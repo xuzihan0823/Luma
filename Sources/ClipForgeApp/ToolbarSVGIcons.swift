@@ -6,6 +6,7 @@ enum ToolbarSVGIcon: String, CaseIterable {
     case copy
     case save
     case ocr
+    case translate
     case blur
     case close
     case check
@@ -41,6 +42,15 @@ enum ToolbarSVGIcon: String, CaseIterable {
                 "M8 9.5 H16",
                 "M8 12.5 H16",
                 "M8 15.5 H13"
+            ]
+        case .translate:
+            return [
+                "M4 6.5 H14",
+                "M9 4 V6.5",
+                "M12 6.5 Q10.5 11.5 5 15",
+                "M6.5 9.5 Q8.5 12.2 12 14.5",
+                "M13 20 L16.8 11 L20.5 20",
+                "M14.3 17.2 H19.2"
             ]
         case .blur:
             return [

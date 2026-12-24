@@ -26,6 +26,7 @@ final class CaptureResultToolbarController: NSObject {
         viewModel.onCopy = { [weak self] in self?.copyImage() }
         viewModel.onSave = { [weak self] in self?.save() }
         viewModel.onOCR = { [weak self] in self?.ocr() }
+        viewModel.onTranslate = { [weak self] in self?.translate() }
         viewModel.onBlur = { [weak self] in self?.blur() }
         viewModel.onClose = { [weak self] in self?.close() }
     }
@@ -92,6 +93,12 @@ final class CaptureResultToolbarController: NSObject {
         resultActions.recognizeText(asset: asset)
     }
 
+    private func translate() {
+        guard let asset else { return }
+        onTourAction?(.translate)
+        resultActions.translateImage(asset: asset)
+    }
+
     private func blur() {
         guard let asset else { return }
         close()
@@ -124,9 +131,9 @@ final class CaptureResultToolbarController: NSObject {
             logicalHeight = 240
         }
 
-        let maxPreviewWidth: CGFloat = 540
+        let maxPreviewWidth: CGFloat = 560
         let maxPreviewHeight: CGFloat = 330
-        let minPreviewWidth: CGFloat = 440
+        let minPreviewWidth: CGFloat = 496
         let minPreviewHeight: CGFloat = 140
 
         let fitScale = min(1.0, min(maxPreviewWidth / max(1, logicalWidth), maxPreviewHeight / max(1, logicalHeight)))
@@ -177,6 +184,7 @@ final class CaptureResultToolbarController: NSObject {
             case .pin: self.pin()
             case .save: self.save()
             case .ocr: self.ocr()
+            case .translate: self.translate()
             case .blur: self.blur()
             case .close: self.close()
             }
@@ -269,6 +277,7 @@ private final class CaptureResultPreviewViewModel: ObservableObject {
     var onCopy: (() -> Void)?
     var onSave: (() -> Void)?
     var onOCR: (() -> Void)?
+    var onTranslate: (() -> Void)?
     var onBlur: (() -> Void)?
     var onClose: (() -> Void)?
 }
@@ -444,10 +453,21 @@ private struct CaptureResultPreviewView: View {
                 title: "提取文字",
                 tooltipTitle: "提取文字",
                 shortcutHint: "⌘O",
-                tooltipAlignment: .topTrailing,
+                tooltipAlignment: .top,
                 statusTint: nil
             ) {
                 viewModel.onOCR?()
+            }
+
+            ToolbarSVGActionButton(
+                icon: .translate,
+                title: "翻译",
+                tooltipTitle: "翻译",
+                shortcutHint: "⌘T",
+                tooltipAlignment: .topTrailing,
+                statusTint: nil
+            ) {
+                viewModel.onTranslate?()
             }
         }
         .frame(height: 36)

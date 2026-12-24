@@ -5,6 +5,7 @@ public enum ClipForgeShortcut: Equatable, Sendable {
     case pin
     case save
     case ocr
+    case translate
     case blur
     case close
 }
@@ -26,6 +27,7 @@ public enum ClipForgeShortcutMatcher {
         case "p": return .pin
         case "s": return .save
         case "o": return .ocr
+        case "t": return .translate
         case "b": return .blur
         case "w": return .close
         default: break
@@ -36,6 +38,7 @@ public enum ClipForgeShortcutMatcher {
         case 35: return .pin
         case 1: return .save
         case 31: return .ocr
+        case 17: return .translate
         case 11: return .blur
         case 13: return .close
         default: return nil

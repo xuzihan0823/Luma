@@ -55,6 +55,8 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
                 self.resultActions.saveImage(asset: currentAsset)
             case .ocr:
                 self.resultActions.recognizeText(asset: currentAsset)
+            case .translate:
+                self.resultActions.translateImage(asset: currentAsset)
             case .blur:
                 self.onBlur?(currentAsset)
             case .close:
@@ -138,6 +140,7 @@ private enum PinAction {
     case copy
     case save
     case ocr
+    case translate
     case blur
     case close
 }
@@ -191,6 +194,7 @@ private final class KeyablePinPanel: NSPanel {
         case .copy: perform(action: .copy)
         case .save: perform(action: .save)
         case .ocr: perform(action: .ocr)
+        case .translate: perform(action: .translate)
         case .blur: perform(action: .blur)
         case .close: perform(action: .close)
         case .pin: break
@@ -312,6 +316,7 @@ private final class PinContentView: NSView {
         menu.addItem(withTitle: "复制", action: #selector(copyPressed), keyEquivalent: "c")
         menu.addItem(withTitle: "保存位置…", action: #selector(savePressed), keyEquivalent: "s")
         menu.addItem(withTitle: "提取文字", action: #selector(ocrPressed), keyEquivalent: "o")
+        menu.addItem(withTitle: "翻译", action: #selector(translatePressed), keyEquivalent: "t")
         menu.addItem(withTitle: "模糊", action: #selector(blurPressed), keyEquivalent: "b")
         menu.addItem(.separator())
         menu.addItem(withTitle: "关闭", action: #selector(closePressed), keyEquivalent: "")
@@ -349,6 +354,7 @@ private final class PinContentView: NSView {
     @objc private func copyPressed() { actionHandler?(.copy) }
     @objc private func savePressed() { actionHandler?(.save) }
     @objc private func ocrPressed() { actionHandler?(.ocr) }
+    @objc private func translatePressed() { actionHandler?(.translate) }
     @objc private func blurPressed() { actionHandler?(.blur) }
     @objc private func closePressed() { actionHandler?(.close) }
 }

@@ -161,7 +161,7 @@ struct TranslationUITests {
 
         let service = DelayedTranslation()
         var starts = service.started.stream.makeAsyncIterator()
-        let panel = OCRResultPanelController(translationService: service, translationDefaults: defaults)
+        let panel = TranslationResultPanelController(translationService: service, translationDefaults: defaults)
         panel.translateText()
         _ = await starts.next()
         await service.finish()
@@ -196,7 +196,7 @@ struct TranslationUITests {
         #expect(wideLong?.height == 5000)
     }
 
-    @Test func ocrShowsLoadingImmediatelyDeduplicatesClicksAndSupportsEditing() async throws {
+    @Test func ocrShowsLoadingImmediatelyDeduplicatesClicksAndHandsOffToTranslation() async throws {
         let suite = "Luma.OCRFlow.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -227,8 +227,13 @@ struct TranslationUITests {
         let translation = DelayedTranslation()
         var translationStarts = translation.started.stream.makeAsyncIterator()
 
-        let panel = OCRResultPanelController(translationService: translation, translationDefaults: defaults)
-        let actions = ResultActions(ocrService: ocr, ocrResultPanel: panel)
+        let ocrPanel = OCRResultPanelController()
+        let translationPanel = TranslationResultPanelController(translationService: translation, translationDefaults: defaults)
+        let actions = ResultActions(
+            ocrService: ocr,
+            ocrResultPanel: ocrPanel,
+            translationResultPanel: translationPanel
+        )
         let asset = CaptureAsset(
             mode: .region,
             pixelWidth: 800,
@@ -238,33 +243,114 @@ struct TranslationUITests {
         )
 
         actions.recognizeText(asset: asset)
-        #expect(panel.isRecognizing)
+        #expect(ocrPanel.isRecognizing)
+        #expect(!translationPanel.isPreparingSource)
         _ = await ocrStarts.next()
 
         // Clicking OCR again for the same asset should not restart Vision.
         actions.recognizeText(asset: asset)
         #expect(await ocr.calls == 1)
 
-        // Translate must not fire while OCR is still recognizing.
-        panel.translateText()
-        #expect(panel.translationTask == nil)
+        // Sending to translation must not fire while OCR is still recognizing.
+        ocrPanel.sendToTranslation()
+        #expect(translationPanel.translationTask == nil)
 
         await ocr.finish(with: [
             OCRLine(text: "Hello OCR", normalizedBounds: .zero, confidence: 0.99)
         ])
         await actions.ocrTask?.value
-        #expect(!panel.isRecognizing)
-        #expect(panel.originalText == "Hello OCR")
+        #expect(!ocrPanel.isRecognizing)
+        #expect(ocrPanel.originalText == "Hello OCR")
+        #expect(translationPanel.translationTask == nil)
 
-        panel.translateText()
+        // Editing extracted text and explicitly handing off starts translation in the dedicated panel.
+        ocrPanel.setOriginalTextForTesting("Hello Edited OCR")
+        #expect(ocrPanel.originalText == "Hello Edited OCR")
+
+        ocrPanel.sendToTranslation()
+        #expect(translationPanel.sourceText == "Hello Edited OCR")
         _ = await translationStarts.next()
         await translation.finish()
-        await panel.translationTask?.value
-        #expect(panel.translatedText == "previous")
+        await translationPanel.translationTask?.value
+        #expect(translationPanel.translatedText == "previous")
+    }
 
-        // Editing original text updates source text and clears stale translation.
-        panel.setOriginalTextForTesting("Hello Edited OCR")
-        #expect(panel.originalText == "Hello Edited OCR")
-        #expect(panel.translatedText.isEmpty)
+    @Test func translateImageRunsIndependentlyFromOCRAndAutoTranslates() async throws {
+        let suite = "Luma.TranslateFlow.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        actor ControlledOCR: OCRRecognizing {
+            let started = AsyncStream<Void>.makeStream()
+            private(set) var calls = 0
+            private var pending: CheckedContinuation<[OCRLine], Error>?
+
+            func recognize(fileURL: URL) async throws -> [OCRLine] {
+                calls += 1
+                return try await withCheckedThrowingContinuation { continuation in
+                    pending = continuation
+                    started.continuation.yield(())
+                }
+            }
+
+            func recognize(image: CGImage) async throws -> [OCRLine] { [] }
+
+            func finish(with lines: [OCRLine]) {
+                pending?.resume(returning: lines)
+                pending = nil
+            }
+        }
+
+        let ocr = ControlledOCR()
+        var ocrStarts = ocr.started.stream.makeAsyncIterator()
+        let translation = DelayedTranslation()
+        var translationStarts = translation.started.stream.makeAsyncIterator()
+
+        let ocrPanel = OCRResultPanelController()
+        let translationPanel = TranslationResultPanelController(translationService: translation, translationDefaults: defaults)
+        let actions = ResultActions(
+            ocrService: ocr,
+            ocrResultPanel: ocrPanel,
+            translationResultPanel: translationPanel
+        )
+        let asset = CaptureAsset(
+            mode: .region,
+            pixelWidth: 800,
+            pixelHeight: 600,
+            scale: 2,
+            fileURL: URL(fileURLWithPath: "/tmp/luma-translate-test-\(UUID()).png")
+        )
+
+        actions.translateImage(asset: asset)
+        #expect(translationPanel.isPreparingSource)
+        #expect(!ocrPanel.isRecognizing)
+        _ = await ocrStarts.next()
+
+        // Clicking translate again for the same asset reuses the in-flight preparation.
+        actions.translateImage(asset: asset)
+        #expect(await ocr.calls == 1)
+
+        // Manual translate must not fire while source text is still being prepared.
+        translationPanel.translateText()
+        #expect(translationPanel.translationTask == nil)
+
+        await ocr.finish(with: [
+            OCRLine(text: "Translate me", normalizedBounds: .zero, confidence: 0.99)
+        ])
+        await actions.translationPreparationTask?.value
+        #expect(!translationPanel.isPreparingSource)
+        #expect(translationPanel.sourceText == "Translate me")
+        #expect(ocrPanel.originalText.isEmpty)
+
+        // Dedicated translate entry automatically starts translation after preparation finishes.
+        _ = await translationStarts.next()
+        await translation.finish()
+        await translationPanel.translationTask?.value
+        #expect(translationPanel.translatedText == "previous")
+
+        // Editing source text updates source text and clears stale translation.
+        translationPanel.setSourceTextForTesting("Translate edited")
+        #expect(translationPanel.sourceText == "Translate edited")
+        #expect(translationPanel.translatedText.isEmpty)
     }
 }

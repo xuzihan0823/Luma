@@ -143,6 +143,9 @@ func shortcutMatchingUsesKeyCodeFallback() {
     #expect(ClipForgeShortcutMatcher.match(charactersIgnoringModifiers: "c", keyCode: 0, command: true, option: false, control: false, shift: false) == .copy)
     #expect(ClipForgeShortcutMatcher.match(charactersIgnoringModifiers: "中", keyCode: 35, command: true, option: false, control: false, shift: false) == .pin)
     #expect(ClipForgeShortcutMatcher.match(charactersIgnoringModifiers: "x", keyCode: 1, command: true, option: false, control: false, shift: false) == .save)
+    #expect(ClipForgeShortcutMatcher.match(charactersIgnoringModifiers: "t", keyCode: 0, command: true, option: false, control: false, shift: false) == .translate)
+    #expect(ClipForgeShortcutMatcher.match(charactersIgnoringModifiers: "中", keyCode: 17, command: true, option: false, control: false, shift: false) == .translate)
+    #expect(ClipForgeShortcutMatcher.match(charactersIgnoringModifiers: "t", keyCode: 17, command: true, option: true, control: false, shift: false) == nil)
     #expect(ClipForgeShortcutMatcher.match(charactersIgnoringModifiers: "o", keyCode: 31, command: true, option: true, control: false, shift: false) == nil)
     #expect(ClipForgeShortcutMatcher.match(charactersIgnoringModifiers: nil, keyCode: 53, command: false, option: false, control: false, shift: false) == .close)
 }
