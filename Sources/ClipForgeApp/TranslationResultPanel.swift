@@ -140,13 +140,21 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
     func refreshTranslationSettings(resetTargetLanguage: Bool = false) {
         invalidateTranslation()
         let settings = TranslationSettings.load(from: translationDefaults)
-        providerLabel?.stringValue = "当前翻译服务：\(settings.provider.displayName)"
+        updateProviderLabel(settings)
         if resetTargetLanguage, let popup = targetLanguagePopup {
             let languages = TranslationLanguage.targetLanguages
             if let index = languages.firstIndex(of: settings.targetLanguage) {
                 popup.selectItem(at: index)
             }
         }
+    }
+
+    private func updateProviderLabel(_ settings: TranslationSettings) {
+        let name = settings.provider == .openAICompatible
+            ? "\(settings.provider.shortName) · \(settings.openAIModel)"
+            : settings.provider.displayName
+        providerLabel?.stringValue = "当前翻译服务：\(name)"
+        providerLabel?.toolTip = name
     }
 
     @objc private func copyTranslation() {
@@ -165,7 +173,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         let currentText = currentSourceText()
         sourceText = currentText
         let settings = TranslationSettings.load(from: translationDefaults)
-        providerLabel?.stringValue = "当前翻译服务：\(settings.provider.displayName)"
+        updateProviderLabel(settings)
         let targetLanguage = selectedTargetLanguage() ?? settings.targetLanguage
         let request = TranslationRequest(
             sourceText: currentText,
@@ -302,6 +310,8 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         let providerLabel = NSTextField(labelWithString: "")
         providerLabel.font = NSFont.systemFont(ofSize: 12)
         providerLabel.textColor = .secondaryLabelColor
+        providerLabel.lineBreakMode = .byTruncatingMiddle
+        providerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let settingsButton = NSButton(title: "翻译设置…", target: self, action: #selector(openTranslationSettings))
         settingsButton.controlSize = .small

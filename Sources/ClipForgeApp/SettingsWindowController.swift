@@ -46,7 +46,12 @@ final class SettingsViewModel: ObservableObject {
     weak var providerPicker: NSView?
     var onGuidedTranslationSaved: (() -> Void)?
     @Published var selectedTab: SettingsTab = .general {
-        didSet { if selectedTab != .translation { onGuidedTranslationSaved = nil } }
+        didSet {
+            if selectedTab != .translation {
+                onGuidedTranslationSaved = nil
+                cancelTranslationWork()
+            }
+        }
     }
 
     // General
@@ -73,8 +78,23 @@ final class SettingsViewModel: ObservableObject {
     @Published var openAIBaseURL: String = TranslationSettings.defaultOpenAIBaseURL {
         didSet { if oldValue != openAIBaseURL { serviceChanged() } }
     }
-    @Published var openAIModel: String = TranslationSettings.defaultOpenAIModel {
-        didSet { if oldValue != openAIModel { invalidateTest() } }
+    @Published private var modelLists: [String: OpenAIModelList] = [:]
+    @Published private(set) var discoveredModels: [String] = []
+    @Published private(set) var discoveryError: String?
+    @Published private(set) var discoveryTask: Task<Void, Never>?
+    @Published private(set) var testingModel: String?
+    @Published private(set) var modelResults: [String: SettingsFeedback] = [:]
+
+    private var modelListKey: String? {
+        try? OpenAICompatibleTranslationService.modelListKey(for: openAIBaseURL)
+    }
+
+    private(set) var models: OpenAIModelList {
+        get { modelListKey.flatMap { modelLists[$0] } ?? OpenAIModelList() }
+        set {
+            guard let key = modelListKey else { return }
+            modelLists[key] = newValue.ids.isEmpty ? nil : newValue
+        }
     }
     @Published var deepLEndpointMode: DeepLEndpointMode = .auto {
         didSet { if oldValue != deepLEndpointMode { invalidateTest() } }
@@ -142,7 +162,9 @@ final class SettingsViewModel: ObservableObject {
         sourceLanguage = translation.sourceLanguage
         targetLanguage = translation.targetLanguage
         openAIBaseURL = translation.openAIBaseURL
-        openAIModel = translation.openAIModel
+        modelLists = translation.modelLists ?? [:]
+        models.add(translation.openAIModel)
+        models.select(translation.openAIModel)
         deepLEndpointMode = translation.deepLEndpointMode
         isReloading = false
         serviceChanged()
@@ -234,8 +256,19 @@ final class SettingsViewModel: ObservableObject {
 
     // MARK: - Translation
 
+    func cancelTranslationWork() {
+        cancelDiscovery()
+        invalidateTest()
+    }
+
     private func invalidateTest() {
+        stopTesting()
+        modelResults = [:]
+    }
+
+    func stopTesting() {
         testTask?.cancel()
+        testingModel = nil
         testTask = nil
         isTestingTranslation = false
         translationStatus = nil
@@ -243,7 +276,7 @@ final class SettingsViewModel: ObservableObject {
 
     func serviceChanged() {
         guard !isReloading else { return }
-        invalidateTest()
+        cancelTranslationWork()
         showAPIKeyPlaintext = false
         currentAccount = nil
         keyReadError = nil
@@ -270,7 +303,7 @@ final class SettingsViewModel: ObservableObject {
             },
             set: { [weak self] newValue in
                 guard let self, self.currentAccount == account, self.drafts[account]?.text != newValue else { return }
-                self.invalidateTest()
+                self.cancelTranslationWork()
                 self.drafts[account]?.text = newValue
             }
         )
@@ -278,23 +311,72 @@ final class SettingsViewModel: ObservableObject {
 
     func applyOpenAIPreset(baseURL: String, model: String) {
         openAIBaseURL = baseURL
-        openAIModel = model
-        translationStatus = nil
+        if models.ids.isEmpty { addModel(model) }
+    }
+
+    func addModel(_ id: String) {
+        stopTesting()
+        models.add(id)
+    }
+
+    func removeModel(_ id: String) {
+        stopTesting()
+        models.remove(id)
+        modelResults[id] = nil
+    }
+
+    func selectModel(_ id: String) {
+        stopTesting()
+        models.select(id)
+    }
+
+    func cancelDiscovery() {
+        discoveryTask?.cancel()
+        discoveryTask = nil
+        discoveredModels = []
+        discoveryError = nil
+    }
+
+    func discoverModels() {
+        guard translationProvider == .openAICompatible else { return }
+        cancelDiscovery()
+        let snapshot = currentTranslationSettingsSnapshot()
+        let key: String
+        do { key = try currentKey(for: snapshot) }
+        catch { discoveryError = error.localizedDescription; return }
+        let service = OpenAICompatibleTranslationService(
+            configuration: .init(baseURL: snapshot.openAIBaseURL, apiKey: key, model: snapshot.openAIModel),
+            httpClient: httpClient
+        )
+        discoveryTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            defer { if !Task.isCancelled { self?.discoveryTask = nil } }
+            do {
+                let ids = try await service.fetchModels()
+                guard !Task.isCancelled else { return }
+                self?.discoveredModels = ids
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.discoveryError = error.localizedDescription
+            }
+        }
     }
 
     func currentTranslationSettingsSnapshot() -> TranslationSettings {
-        TranslationSettings(
+        var settings = TranslationSettings(
             provider: translationProvider,
             sourceLanguage: sourceLanguage,
             targetLanguage: targetLanguage,
             openAIBaseURL: openAIBaseURL,
-            openAIModel: openAIModel,
+            openAIModel: models.selected,
             deepLEndpointMode: deepLEndpointMode
-        ).sanitized()
+        )
+        settings.modelLists = modelLists.isEmpty ? nil : modelLists
+        return settings.sanitized()
     }
 
     func saveTranslationSettings() {
-        invalidateTest()
+        stopTesting()
         let snapshot = currentTranslationSettingsSnapshot()
         do {
             _ = try currentKey(for: snapshot)
@@ -305,7 +387,6 @@ final class SettingsViewModel: ObservableObject {
         }
 
         openAIBaseURL = snapshot.openAIBaseURL
-        openAIModel = snapshot.openAIModel
         translationStatus = SettingsFeedback(message: "翻译设置已保存并立即生效。", isError: false)
         onTranslationSettingsChanged?()
         let completion = onGuidedTranslationSaved
@@ -349,8 +430,27 @@ final class SettingsViewModel: ObservableObject {
     }
 
     func testTranslation() {
-        invalidateTest()
+        runTests([models.selected])
+    }
+
+    func testModel(_ id: String) {
+        guard translationProvider == .openAICompatible, models.ids.contains(id) else { return }
+        runTests([id])
+    }
+
+    func testAllModels() {
+        guard translationProvider == .openAICompatible else { return }
+        runTests(models.ids)
+    }
+
+    private func runTests(_ ids: [String]) {
+        stopTesting()
         let snapshot = currentTranslationSettingsSnapshot()
+        let isOpenAI = snapshot.provider == .openAICompatible
+        guard !ids.isEmpty, !isOpenAI || !ids.contains("") else {
+            translationStatus = SettingsFeedback(message: "请先添加一个翻译模型。", isError: true)
+            return
+        }
         let key: String
         do { key = try currentKey(for: snapshot) }
         catch {
@@ -367,30 +467,49 @@ final class SettingsViewModel: ObservableObject {
         )
 
         isTestingTranslation = true
-        translationStatus = SettingsFeedback(message: "正在测试 \(snapshot.provider.shortName) 连接…", isError: false)
-
-        let service = ConfiguredTranslationService(
-            overrideConfiguration: .init(settings: snapshot, apiKey: key),
-            httpClient: httpClient,
-            keyStore: keyStore
-        )
-
-        testTask = Task { @MainActor [weak self] in
+        for id in ids { modelResults[id] = nil }
+        testTask = Task { [weak self, httpClient, keyStore] in
             defer {
-                if !Task.isCancelled { self?.isTestingTranslation = false }
+                if !Task.isCancelled {
+                    self?.isTestingTranslation = false
+                    self?.testingModel = nil
+                    self?.testTask = nil
+                }
             }
-            do {
-                let result = try await service.translate(request)
-                try Task.checkCancellation()
+            var failures = 0
+            for (index, id) in ids.enumerated() {
+                guard !Task.isCancelled, self != nil else { return }
+                var settings = snapshot
+                if isOpenAI {
+                    settings.openAIModel = id
+                    self?.testingModel = id
+                }
+                let name = isOpenAI ? id : snapshot.provider.shortName
                 self?.translationStatus = SettingsFeedback(
-                    message: "测试成功：\(result.translatedText)",
-                    isError: false
+                    message: "正在测试 \(index + 1)/\(ids.count) · \(name)", isError: false
                 )
-            } catch {
+                let service = ConfiguredTranslationService(
+                    overrideConfiguration: .init(settings: settings, apiKey: key),
+                    httpClient: httpClient, keyStore: keyStore
+                )
+                let start = ContinuousClock.now
+                let feedback: SettingsFeedback
+                do {
+                    let result = try await service.translate(request)
+                    let duration = start.duration(to: .now).formatted(.units(allowed: [.seconds, .milliseconds]))
+                    feedback = SettingsFeedback(message: "\(duration) · \(result.translatedText)", isError: false)
+                } catch {
+                    failures += 1
+                    feedback = SettingsFeedback(message: error.localizedDescription, isError: true)
+                }
                 guard !Task.isCancelled else { return }
+                if isOpenAI { self?.modelResults[id] = feedback }
+                if ids.count == 1 { self?.translationStatus = feedback }
+            }
+            if ids.count > 1 {
                 self?.translationStatus = SettingsFeedback(
-                    message: "测试失败：\(error.localizedDescription)",
-                    isError: true
+                    message: "已测试 \(ids.count) 个模型，成功 \(ids.count - failures) 个，失败 \(failures) 个。",
+                    isError: failures > 0
                 )
             }
         }
@@ -440,6 +559,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        viewModel.cancelTranslationWork()
         viewModel.guide.dismiss()
         viewModel.onGuidedTranslationSaved = nil
         loweredPreview?.level = .floating
@@ -777,6 +897,31 @@ private struct TranslationSettingsTabView: View {
     @ObservedObject var viewModel: SettingsViewModel
 
     var body: some View {
+        VStack(spacing: 0) {
+            settingsForm
+            SettingsGlassActionBar(
+                status: viewModel.translationStatus,
+                isBusy: viewModel.isTestingTranslation
+            ) {
+                if viewModel.isTestingTranslation {
+                    Button("停止测试") { viewModel.stopTesting() }
+                        .modifier(SettingsGlassButtonModifier(prominent: false))
+                } else {
+                    Button("测试翻译") { viewModel.testTranslation() }
+                        .help(viewModel.translationProvider == .openAICompatible ? "测试默认模型" : "发送示例文字测试翻译")
+                        .modifier(SettingsGlassButtonModifier(prominent: false))
+                        .disabled(viewModel.translationProvider == .openAICompatible && viewModel.models.ids.isEmpty)
+                }
+
+                Button("保存") {
+                    viewModel.saveTranslationSettings()
+                }
+                .modifier(SettingsGlassButtonModifier(prominent: true))
+            }
+        }
+    }
+
+    private var settingsForm: some View {
         Form {
             Section("翻译服务") {
                 Picker("当前服务", selection: $viewModel.translationProvider) {
@@ -798,6 +943,10 @@ private struct TranslationSettingsTabView: View {
                 }
             }
 
+            if viewModel.translationProvider == .openAICompatible {
+                TranslationModelsSection(viewModel: viewModel)
+            }
+
             Section("默认语言") {
                 Picker("源语言", selection: $viewModel.sourceLanguage) {
                     ForEach(TranslationLanguage.sourceLanguages) { lang in
@@ -813,23 +962,6 @@ private struct TranslationSettingsTabView: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .safeAreaInset(edge: .bottom) {
-            SettingsGlassActionBar(
-                status: viewModel.translationStatus,
-                isBusy: viewModel.isTestingTranslation
-            ) {
-                Button("测试翻译") {
-                    viewModel.testTranslation()
-                }
-                .modifier(SettingsGlassButtonModifier(prominent: false))
-                .disabled(viewModel.isTestingTranslation)
-
-                Button("保存") {
-                    viewModel.saveTranslationSettings()
-                }
-                .modifier(SettingsGlassButtonModifier(prominent: true))
-            }
-        }
     }
 
     private var appleProviderDetails: some View {
@@ -865,9 +997,6 @@ private struct TranslationSettingsTabView: View {
                 presetButton("OpenRouter", baseURL: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini")
                 presetButton("本地 Ollama", baseURL: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b")
             }
-
-            TextField("模型名称", text: $viewModel.openAIModel, prompt: Text("gpt-4o-mini"))
-                .textFieldStyle(.roundedBorder)
 
             apiKeyRow(placeholder: "sk-...（本机地址可留空）")
         }
