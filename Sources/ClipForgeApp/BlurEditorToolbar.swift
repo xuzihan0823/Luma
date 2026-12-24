@@ -8,7 +8,7 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
     private let viewModel: BlurEditorViewModel
     private let tools = NSToolbarItem(itemIdentifier: .init("redaction.tools"))
     private let style = NSToolbarItem(itemIdentifier: .init("redaction.style"))
-    private let popup = NSPopUpButton()
+    private let popup = StylePopUpButton()
     private let parameters = NSToolbarItem(itemIdentifier: .init("redaction.parameters"))
     private var subscriptions = Set<AnyCancellable>()
 
@@ -27,6 +27,13 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         popup.target = self
         popup.action = #selector(selectStyle)
         popup.wantsLayer = true
+        popup.addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited],
+            owner: popup, userInfo: nil
+        ))
+        NotificationCenter.default.publisher(for: NSPopUpButton.willPopUpNotification, object: popup)
+            .sink { [weak self] _ in self?.popup.animate(.open) }
+            .store(in: &subscriptions)
         popup.sizeToFit()
         style.view = popup
         style.autovalidates = false
@@ -55,7 +62,7 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         // Selection changes on the canvas and loading another image also update the toolbar.
         viewModel.$styleKind.removeDuplicates().sink { [weak self] kind in
             self?.popup.selectItem(withTitle: kind.title)
-            self?.animateStyleChange()
+            self?.popup.animate(.selection)
         }.store(in: &subscriptions)
         viewModel.$isExporting.sink { [weak self] exporting in
             self?.tools.isEnabled = !exporting
@@ -84,38 +91,58 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         [tools, style, parameters].first { $0.itemIdentifier == identifier }
     }
 
-    private func animateStyleChange() {
-        guard popup.window?.isVisible == true, let layer = popup.layer,
+    @objc private func selectStyle() {
+        let index = popup.indexOfSelectedItem
+        guard !viewModel.isExporting, BlurStyleKind.allCases.indices.contains(index) else { return }
+        viewModel.selectStyleKind(BlurStyleKind.allCases[index])
+    }
+}
+
+private final class StylePopUpButton: NSPopUpButton {
+    enum Feedback { case hover, open, selection }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        animate(.hover)
+    }
+
+    func animate(_ feedback: Feedback) {
+        guard isEnabled, window?.isVisible == true, let layer,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+
+        let scales: [CGFloat]
+        switch feedback {
+        case .hover:
+            guard layer.animation(forKey: "styleChange") == nil else { return }
+            scales = [1, 1.05, 1.02, 1]
+        case .open:
+            scales = [1, 0.9, 0.96, 1]
+        case .selection:
+            scales = [1, 0.9, 1.04, 1]
+        }
 
         // Scale around the button's center without moving its menu anchor or hit area.
         let bounce = CAKeyframeAnimation(keyPath: "transform")
         let x = layer.bounds.width * (0.5 - layer.anchorPoint.x)
         let y = layer.bounds.height * (0.5 - layer.anchorPoint.y)
-        bounce.values = [1.0, 0.9, 1.04, 1.0].map { (scale: CGFloat) in
+        bounce.values = scales.map { scale in
             var transform = CATransform3DMakeScale(scale, scale, 1)
             transform.m41 = x * (1 - scale)
             transform.m42 = y * (1 - scale)
             return NSValue(caTransform3D: transform)
         }
         bounce.keyTimes = [0, 0.24, 0.64, 1]
-        bounce.duration = 0.30
+        bounce.duration = feedback == .open ? 0.18 : 0.30
         bounce.timingFunctions = [.init(name: .easeOut), .init(name: .easeInEaseOut), .init(name: .easeInEaseOut)]
         layer.add(bounce, forKey: "styleChange")
 
         layer.cornerRadius = layer.bounds.height / 2
         let glow = CAKeyframeAnimation(keyPath: "backgroundColor")
         let accent = NSColor.controlAccentColor
-        glow.values = [0, 0.23, 0].map { accent.withAlphaComponent($0).cgColor }
+        glow.values = [0, feedback == .hover ? 0.13 : 0.23, 0].map { accent.withAlphaComponent($0).cgColor }
         glow.keyTimes = [0, 0.32, 1]
-        glow.duration = 0.34
+        glow.duration = bounce.duration + 0.04
         layer.add(glow, forKey: "styleHighlight")
-    }
-
-    @objc private func selectStyle() {
-        let index = popup.indexOfSelectedItem
-        guard !viewModel.isExporting, BlurStyleKind.allCases.indices.contains(index) else { return }
-        viewModel.selectStyleKind(BlurStyleKind.allCases[index])
     }
 }
 

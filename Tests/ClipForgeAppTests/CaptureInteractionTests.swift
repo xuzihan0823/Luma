@@ -93,6 +93,20 @@ import Testing
         try tap(tool)
         #expect(model.tool == tool)
     }
+    let hover = try #require(NSEvent.enterExitEvent(
+        with: .mouseEntered, location: popup.convert(NSPoint(x: popup.bounds.midX, y: popup.bounds.midY), to: nil),
+        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+        context: nil, eventNumber: 0, trackingNumber: 0, userData: nil
+    ))
+    let motionEnabled = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    let selectedStyle = popup.titleOfSelectedItem
+    popup.mouseEntered(with: hover)
+    #expect((popup.layer?.animation(forKey: "styleHighlight") != nil) == motionEnabled)
+    popup.layer?.removeAnimation(forKey: "styleChange")
+    NotificationCenter.default.post(name: NSPopUpButton.willPopUpNotification, object: popup)
+    #expect((popup.layer?.animation(forKey: "styleChange") != nil) == motionEnabled)
+    #expect(popup.titleOfSelectedItem == selectedStyle)
+
     model.isExporting = true
     #expect(!group.isEnabled && !popup.isEnabled)
     try tap(.brush)

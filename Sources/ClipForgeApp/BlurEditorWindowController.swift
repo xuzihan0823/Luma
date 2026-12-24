@@ -854,10 +854,6 @@ private struct BlurEditorRootView: View {
                 if viewModel.renderedPreviewImage == nil {
                     Text("遮蔽预览失败，已阻止导出。请撤销后重试。")
                         .padding(8).background(.regularMaterial, in: Capsule())
-                } else if viewModel.isComparingOriginal {
-                    compareOriginalPill
-                        .padding(.top, 10)
-                        .transition(.scale(scale: 0.92).combined(with: .opacity))
                 }
 
                 Spacer(minLength: 0)
@@ -934,6 +930,12 @@ private struct BlurEditorRootView: View {
 
                 BlurEditorToolHint(tool: viewModel.tool, namespace: smartGlassNamespace)
                     .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .overlay {
+            if viewModel.isComparingOriginal && viewModel.renderedPreviewImage != nil {
+                compareOriginalPill
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
             }
         }
         .padding(.horizontal, 14)
