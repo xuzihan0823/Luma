@@ -281,7 +281,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     private func refreshHistory(cleanup: Bool = false, clearBefore: Date? = nil) async {
         var removed = Set<UUID>()
         if clearBefore != nil || (cleanup && retentionDays > 0) {
-            var active = pinWindowManager.activeAssetIDs
+            var active = pinWindowManager.activeAssetIDs.union(resultActions.activeTextAssets)
             if let id = blurEditor?.activeAssetID { active.insert(id) }
             if let id = resultToolbar.activeAssetID { active.insert(id) }
             if let id = historyPanel.activeAssetID { active.insert(id) }

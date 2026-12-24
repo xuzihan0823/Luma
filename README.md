@@ -14,7 +14,8 @@
 - `Sources/ClipForgeApp/SelectionOverlay.swift` 提供冻结帧上的区域选区覆盖层。
 - `Sources/ClipForgeApp/PinWindowManager.swift` 创建可移动、可缩放、可置顶的贴纸窗口。
 - `Sources/ClipForgeApp/OCRService.swift` 封装 Vision 中文和英文 OCR。
-- `Sources/ClipForgeApp/OCRResultPanel.swift` 展示原文、译文、目标语言切换、复制按钮与翻译设置入口。
+- `Sources/ClipForgeApp/OCRResultPanel.swift` 提供原始排版与智能排版两份可编辑的 OCR 文字。
+- `Sources/ClipForgeApp/TranslationResultPanel.swift` 管理翻译、双语对照与原图覆盖视图。
 - `Sources/ClipForgeCore/TranslationService.swift` 定义可注入的翻译请求、结果、错误和请求序列门控。
 - `Sources/ClipForgeCore/AppSettings.swift` 定义通用保存路径与翻译偏好持久化模型。
 - `Sources/ClipForgeCore/TranslationProviders.swift` 实现 OpenAI 兼容接口、DeepL 和 Google Translate 翻译适配器。
@@ -68,6 +69,9 @@ swift test
 - 翻译支持 Apple `TranslationSession` 以及 OpenAI 兼容接口、DeepL、Google Translate 适配器。可在菜单栏「设置…（⌘,）」的「翻译」标签页中配置服务商、API Key（加密存于 macOS 钥匙串）与默认语言，并支持「测试翻译」。
 - 选择「OpenAI 兼容接口」后，填写 Base URL 和 API Key，点「添加模型」会自动请求该接口的 `GET /models`。可搜索并添加多个模型，也可手动输入模型 ID。接口不提供列表时仍可手动添加。模型列表按服务地址和路径分别保存，密钥按协议、主机和端口存入钥匙串。
 - 点击模型名选择默认模型，再点「保存」。点击截图的「翻译」时，Luma 会先在本地识别并整理文字，再将文字发给默认模型。仅提取文字不会发起翻译。
+- 「OpenAI 兼容接口」内的 Gemini 预设使用 Google 的兼容地址，初始模型为 `models/gemini-3.1-flash-lite`。在翻译面板里临时切换已添加的模型或目标语言后，点「翻译」重新请求，保存的默认模型保持不变。
+- 每批最多 1,600 个字符或 24 行，按顺序请求。OpenAI 兼容服务支持流式输出时实时显示，其他服务按批更新。「⌘↩」可开始或停止，所有批次完成后才允许复制整份译文。识别时更换服务或保存设置，需要再次点「翻译」确认。
+- 「双语对照」按原文和译文配对，行数不匹配时保留整批对照。「原图覆盖」利用 OCR 位置在本地预览，可双指缩放。编辑原文或无法对齐时禁用覆盖。覆盖不会上传或改写截图，过长译文可在双语对照查看全文。
 - 模型行的「测试」只测该模型，底部「测试翻译」使用默认模型。「逐个测试」依次向列表中的模型发送固定例句，单个失败后继续，可随时停止。测试可能产生费用，成功表示接口返回了非空译文，翻译质量需自行判断。
 - 智能模糊支持马赛克、高斯模糊、毛玻璃和纯色遮蔽，编辑文档带撤销/重做，超大图导出按局部裁剪处理以避开 Metal 纹理上限。
 - 当前工程已经具备 MVP 功能闭环。后续增强方向是 Instruments 性能基线、更多语言和长图性能优化。

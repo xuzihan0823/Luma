@@ -164,6 +164,7 @@ struct TranslationUITests {
         let service = DelayedTranslation()
         var starts = service.started.stream.makeAsyncIterator()
         let panel = TranslationResultPanelController(translationService: service, translationDefaults: defaults)
+        panel.setSourceTextForTesting("sample")
         panel.translateText()
         _ = await starts.next()
         await service.finish()

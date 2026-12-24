@@ -39,6 +39,10 @@ final class ResultActions {
     private(set) var ocrTask: Task<Void, Never>?
     private var ocrRequestID = UUID()
     private var inFlightOCRAssetID: UUID?
+    private var ocrImage: (id: UUID, url: URL, layout: OCRTextLayout.Output)?
+    var activeTextAssets: Set<UUID> {
+        Set([inFlightOCRAssetID, inFlightTranslationAssetID, ocrImage?.id, translationResultPanel.imageSource?.id].compactMap { $0 })
+    }
     private(set) var translationPreparationTask: Task<Void, Never>?
     private var translationPreparationRequestID = UUID()
     private var inFlightTranslationAssetID: UUID?
@@ -143,6 +147,7 @@ final class ResultActions {
             return
         }
 
+        ocrImage = nil
         ocrTask?.cancel()
         let requestID = UUID()
         ocrRequestID = requestID
@@ -169,6 +174,7 @@ final class ResultActions {
                     ocrResultPanel.showRecognitionMessage("没有识别到文字，请尝试更清晰或更大的截图。", isError: false)
                     return
                 }
+                ocrImage = (asset.id, url, output)
                 ocrResultPanel.show(output: output)
             } catch {
                 guard !(error is CancellationError), requestID == ocrRequestID else { return }
@@ -211,7 +217,8 @@ final class ResultActions {
                     translationResultPanel.showPreparationMessage("没有识别到可翻译的文字，请尝试更清晰或更大的截图。", isError: false)
                     return
                 }
-                translationResultPanel.showPreparedSource(output.smart, autoTranslate: true)
+                let source = TranslationImageSource(id: asset.id, url: url, bounds: output.smartBounds)
+                translationResultPanel.showPreparedSource(output.smart, image: source)
             } catch {
                 guard !(error is CancellationError), requestID == translationPreparationRequestID else { return }
                 inFlightTranslationAssetID = nil
@@ -223,10 +230,19 @@ final class ResultActions {
 
     func translateText(_ text: String) {
         cancelPendingTranslationPreparation()
-        translationResultPanel.showPreparedSource(text, autoTranslate: true)
+        var image: TranslationImageSource?
+        if let ocrImage {
+            let layout = ocrImage.layout
+            if text == layout.smart || text == layout.original {
+                image = TranslationImageSource(id: ocrImage.id, url: ocrImage.url,
+                    bounds: text == layout.smart ? layout.smartBounds : layout.originalBounds)
+            }
+        }
+        translationResultPanel.showPreparedSource(text, image: image)
     }
 
     private func cancelPendingOCR() {
+        ocrImage = nil
         ocrTask?.cancel()
         ocrTask = nil
         inFlightOCRAssetID = nil
