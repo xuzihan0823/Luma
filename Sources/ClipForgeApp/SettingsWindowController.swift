@@ -530,14 +530,18 @@ final class SettingsViewModel: ObservableObject {
             translationStatus = SettingsFeedback(message: error.localizedDescription, isError: true)
             return
         }
-        let sampleText = (snapshot.targetLanguage == .zhHans || snapshot.targetLanguage == .zhHant)
-            ? "Hello, Luma screenshot tool."
-            : "你好，Luma 截屏工具。"
-        let request = TranslationRequest(
-            sourceText: sampleText,
-            sourceLanguage: snapshot.sourceLanguage.requestIdentifier,
-            targetLanguage: snapshot.targetLanguage.rawValue
-        )
+        let request: TranslationRequest
+        if snapshot.provider == .apple {
+            let pair = AppleLanguagePair.sample(source: snapshot.sourceLanguage, target: snapshot.targetLanguage)
+            request = TranslationRequest(sourceText: pair.sampleText, sourceLanguage: pair.source.rawValue,
+                                         targetLanguage: pair.target.rawValue)
+        } else {
+            let sampleText = (snapshot.targetLanguage == .zhHans || snapshot.targetLanguage == .zhHant)
+                ? "Hello, Luma screenshot tool."
+                : "你好，Luma 截屏工具。"
+            request = TranslationRequest(sourceText: sampleText, sourceLanguage: snapshot.sourceLanguage.requestIdentifier,
+                                         targetLanguage: snapshot.targetLanguage.rawValue)
+        }
 
         isTestingTranslation = true
         for id in ids { modelResults[id] = nil }
@@ -1134,23 +1138,22 @@ private struct TranslationSettingsTabView: View {
         .scrollContentBackground(.hidden)
     }
 
-    private var appleProviderDetails: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: ConfiguredTranslationService.isAppleTranslationAvailable ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                    .foregroundStyle(ConfiguredTranslationService.isAppleTranslationAvailable ? .green : .orange)
-                Text(
-                    ConfiguredTranslationService.isAppleTranslationAvailable
-                        ? "当前系统支持 Apple 离线翻译（无需 API Key）。"
-                        : "当前系统版本低于 macOS 26，请选择上方的第三方翻译服务。"
-                )
-                .font(.callout)
+    @ViewBuilder private var appleProviderDetails: some View {
+        if #available(macOS 26.0, *) {
+            let pair = AppleLanguagePair.sample(source: viewModel.sourceLanguage, target: viewModel.targetLanguage)
+            VStack(alignment: .leading, spacing: 6) {
+                AppleLanguagePackView(pair: pair).id(pair)
+                Text(viewModel.sourceLanguage == .auto
+                     ? "自动检测时，这里检查测试用的语言组合。翻译时会根据原文重新检查。"
+                     : "Apple 在本机翻译，无需 API Key。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            Text("系统翻译需要在「系统设置 → 通用 → 语言与地区 → 翻译语言」中提前下载对应语言包。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .padding(.vertical, 2)
+        } else {
+            Text("Apple 系统翻译需要 macOS 26 或更高版本，请选择第三方翻译服务。")
+                .foregroundStyle(.orange)
         }
-        .padding(.vertical, 2)
     }
 
     private var openAIProviderDetails: some View {

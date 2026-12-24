@@ -1,5 +1,6 @@
 import AppKit
 import ClipForgeCore
+import SwiftUI
 
 @MainActor
 final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSTextViewDelegate {
@@ -25,6 +26,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
     private let editors = NSStackView()
     private let bilingualScroll = NSScrollView()
     private let overlay = TranslationOverlay()
+    private let languagePackRow = NSStackView()
     private let statusLabel = NSTextField(labelWithString: "")
     private let progress = NSProgressIndicator()
     let providerPopup = NSPopUpButton()
@@ -121,6 +123,8 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
     }
 
     @objc func invalidateTranslation() {
+        languagePackRow.isHidden = true
+        languagePackRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
         translationTask?.cancel()
         translationTask = nil
         _ = translationSequence.begin()
@@ -284,7 +288,8 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         invalidateTranslation()
         let settings = currentTranslationSettings()
-        let sourceLanguage = settings.sourceLanguage.requestIdentifier
+        let appleTarget = settings.provider == .apple && settings.sourceLanguage == .auto && translationService == nil
+            ? settings.targetLanguage : nil
         let service = translationService ?? ConfiguredTranslationService(
             overrideConfiguration: .init(settings: settings, apiKey: nil)
         )
@@ -294,10 +299,11 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         translateButton.title = "停止"
         setStatus("正在分段…")
         translationTask = Task { [weak self] in
-            let batches = await Self.prepareBatches(input)
             var completed = ""
             var position = 0
             do {
+                let (batches, detected) = try await Self.prepareBatches(input, appleTarget: appleTarget)
+                let sourceLanguage = detected ?? settings.sourceLanguage.requestIdentifier
                 for (i, batch) in batches.enumerated() {
                     try Task.checkCancellation()
                     guard let self, self.translationSequence.isCurrent(id) else { return }
@@ -334,8 +340,14 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
                 guard let self, self.translationSequence.isCurrent(id), !Task.isCancelled else { return }
                 self.modes.selectedSegment = 0
                 self.switchMode()
-                self.setStatus("第 \(position) 段失败 · 译文不完整", error: true)
-                self.appendOutput("\n翻译失败：\(error.localizedDescription)")
+                if let issue = error as? AppleTranslationIssue {
+                    self.showAppleIssue(issue)
+                } else if position == 0 {
+                    self.setStatus(error.localizedDescription, error: true)
+                } else {
+                    self.setStatus("第 \(position) 段失败 · 译文不完整", error: true)
+                    self.appendOutput("\n翻译失败：\(error.localizedDescription)")
+                }
             }
             guard let self, self.translationSequence.isCurrent(id) else { return }
             self.progress.stopAnimation(nil)
@@ -344,8 +356,29 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         }
     }
 
-    private nonisolated static func prepareBatches(_ input: String) async -> [TranslationBatch] {
-        TranslationBatch.split(input)
+    private func showAppleIssue(_ issue: AppleTranslationIssue) {
+        if case .missing(let pair) = issue, #available(macOS 26.0, *) {
+            let host = NSHostingView(rootView: AppleLanguagePackView(pair: pair))
+            languagePackRow.addArrangedSubview(host)
+            host.widthAnchor.constraint(equalTo: languagePackRow.widthAnchor).isActive = true
+            languagePackRow.isHidden = false
+            resultView.string = "语言包就绪后，点「翻译」继续。"
+            setStatus("Apple 本机翻译")
+        } else {
+            resultView.string = issue.localizedDescription
+            setStatus("请切换目标语言或翻译服务。", error: true)
+        }
+    }
+
+    private nonisolated static func prepareBatches(
+        _ input: String, appleTarget: TranslationLanguage?
+    ) async throws -> ([TranslationBatch], String?) {
+        try Task.checkCancellation()
+        // Resolve once so a target-language caption in a later batch cannot abort a mixed document.
+        let source = try appleTarget.map { target in
+            try AppleLanguagePair.resolve(.init(sourceText: input, targetLanguage: target.rawValue)).source.rawValue
+        }
+        return (TranslationBatch.split(input), source)
     }
 
     private func receive(_ delta: String, id: Int) {
@@ -514,7 +547,8 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         translateButton.toolTip = "翻译或停止 (⌘↩)"
         let actions = row([progress, statusLabel, spacer(), copyButton, translateButton])
         guide.attach(.actions, to: actions)
-        for view in [service, body, actions] as [NSView] {
+        languagePackRow.isHidden = true
+        for view in [service, body, languagePackRow, actions] as [NSView] {
             stack.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
