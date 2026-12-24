@@ -30,34 +30,43 @@ struct SmartRedactionDetector: Sendable {
     private let textDetector = SensitiveTextDetector()
 
     func detect(image: CGImage) async throws -> SmartRedactionDetectionResult {
-        try await withCheckedThrowingContinuation { continuation in
-            let textRequest = VNRecognizeTextRequest()
-            textRequest.recognitionLevel = .accurate
-            textRequest.recognitionLanguages = ["zh-Hans", "en-US"]
-            textRequest.usesLanguageCorrection = true
-            let barcodeRequest = VNDetectBarcodesRequest()
-            let faceRequest = VNDetectFaceRectanglesRequest()
-            let handler = VNImageRequestHandler(cgImage: image, options: [:])
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    try handler.perform([textRequest, barcodeRequest, faceRequest])
-                    let lines = (textRequest.results ?? []).compactMap { observation -> SmartTextObservation? in
-                        guard let candidate = observation.topCandidates(1).first else { return nil }
-                        let lineBounds = TopLeftRect(visionRect: observation.boundingBox).insetBy(x: 1 / Double(max(1, image.width)), y: 1 / Double(max(1, image.height)))
-                        let matches = self.textDetector.detect(in: candidate.string).compactMap { match -> SmartSensitiveObservation? in
-                            let box = (try? candidate.boundingBox(for: match.range))?.boundingBox ?? observation.boundingBox
-                            let expanded = TopLeftRect(visionRect: box).insetBy(x: 1 / Double(max(1, image.width)), y: 1 / Double(max(1, image.height)))
-                            return SmartSensitiveObservation(id: UUID(), text: match.matchedText, category: match.category, bounds: expanded)
-                        }
-                        return SmartTextObservation(id: UUID(), text: candidate.string, bounds: lineBounds, confidence: candidate.confidence, sensitiveMatches: matches)
-                    }
-                    let barcodes = (barcodeRequest.results ?? []).map { TopLeftRect(visionRect: $0.boundingBox) }
-                    let faces = (faceRequest.results ?? []).map { TopLeftRect(visionRect: $0.boundingBox) }
-                    continuation.resume(returning: SmartRedactionDetectionResult(textLines: lines, barcodes: barcodes, faces: faces))
-                } catch {
-                    continuation.resume(throwing: error)
+        try await VisionTile.run(on: .global(qos: .userInitiated)) { check in
+            var lines = VisionTileResults<SmartTextObservation>()
+            var barcodes = VisionTileResults<TopLeftRect>()
+            var faces = VisionTileResults<TopLeftRect>()
+            try VisionTile.scan(image, checkCancellation: check) { tile, crop in
+                let textRequest = VNRecognizeTextRequest()
+                textRequest.recognitionLevel = .accurate
+                textRequest.recognitionLanguages = ["zh-Hans", "en-US"]
+                textRequest.usesLanguageCorrection = true
+                let barcodeRequest = VNDetectBarcodesRequest()
+                let faceRequest = VNDetectFaceRectanglesRequest()
+                try VNImageRequestHandler(cgImage: crop, options: [:]).perform([textRequest, barcodeRequest, faceRequest])
+
+                func bounds(_ box: CGRect) -> TopLeftRect {
+                    TopLeftRect(visionRect: tile.globalBounds(box))
                 }
+                func padded(_ box: CGRect) -> TopLeftRect {
+                    bounds(box).insetBy(x: 1 / tile.size.width, y: 1 / tile.size.height)
+                }
+                let text = (textRequest.results ?? []).compactMap { observation -> SmartTextObservation? in
+                    guard let candidate = observation.topCandidates(1).first else { return nil }
+                    let matches = self.textDetector.detect(in: candidate.string).map { match in
+                        let box = (try? candidate.boundingBox(for: match.range))?.boundingBox ?? observation.boundingBox
+                        return SmartSensitiveObservation(id: UUID(), text: match.matchedText,
+                                                         category: match.category, bounds: padded(box))
+                    }
+                    return SmartTextObservation(id: UUID(), text: candidate.string, bounds: padded(observation.boundingBox),
+                                                confidence: candidate.confidence, sensitiveMatches: matches)
+                }
+                lines.append(text, bounds: \.bounds.cgRect) {
+                    ($0.sensitiveMatches.count, $0.text.count, $0.confidence) >
+                    ($1.sensitiveMatches.count, $1.text.count, $1.confidence)
+                }
+                barcodes.append((barcodeRequest.results ?? []).map { bounds($0.boundingBox) }, bounds: \.cgRect)
+                faces.append((faceRequest.results ?? []).map { bounds($0.boundingBox) }, bounds: \.cgRect)
             }
+            return SmartRedactionDetectionResult(textLines: lines.values, barcodes: barcodes.values, faces: faces.values)
         }
     }
 }

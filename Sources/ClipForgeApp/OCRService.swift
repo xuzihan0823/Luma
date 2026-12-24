@@ -90,43 +90,16 @@ struct VisionOCRService: OCRRecognizing {
     }
 
     func recognize(fileURL: URL) async throws -> [OCRLine] {
-        try await runOnOCRQueue {
+        try await VisionTile.run(on: Self.ocrQueue) { check in
             let image = try Self.loadPreparedImage(at: fileURL)
-            return try Self.performRecognition(on: image)
+            return try Self.performRecognition(on: image, checkCancellation: check)
         }
     }
 
     func recognize(image: CGImage) async throws -> [OCRLine] {
-        try await runOnOCRQueue {
+        try await VisionTile.run(on: Self.ocrQueue) { check in
             let prepared = Self.preparedImage(from: image)
-            return try Self.performRecognition(on: prepared)
-        }
-    }
-
-    private func runOnOCRQueue(_ work: @escaping @Sendable () throws -> [OCRLine]) async throws -> [OCRLine] {
-        try Task.checkCancellation()
-        let cancelled = OSAllocatedUnfairLock(initialState: false)
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                Self.ocrQueue.async {
-                    if cancelled.withLock({ $0 }) {
-                        continuation.resume(throwing: CancellationError())
-                        return
-                    }
-                    do {
-                        let lines = try work()
-                        if cancelled.withLock({ $0 }) {
-                            continuation.resume(throwing: CancellationError())
-                        } else {
-                            continuation.resume(returning: lines)
-                        }
-                    } catch {
-                        continuation.resume(throwing: error)
-                    }
-                }
-            }
-        } onCancel: {
-            cancelled.withLock { $0 = true }
+            return try Self.performRecognition(on: prepared, checkCancellation: check)
         }
     }
 
@@ -197,18 +170,20 @@ struct VisionOCRService: OCRRecognizing {
         return request
     }
 
-    private static func performRecognition(on image: CGImage) throws -> [OCRLine] {
-        let request = makeTextRequest()
-        let handler = VNImageRequestHandler(cgImage: image, options: [:])
-        try handler.perform([request])
-        let observations = request.results ?? []
-        return observations.compactMap { observation in
-            guard let candidate = observation.topCandidates(1).first else { return nil }
-            return OCRLine(
-                text: candidate.string,
-                normalizedBounds: observation.boundingBox,
-                confidence: candidate.confidence
-            )
+    private static func performRecognition(on image: CGImage, checkCancellation: () throws -> Void) throws -> [OCRLine] {
+        var lines = VisionTileResults<OCRLine>()
+        try VisionTile.scan(image, checkCancellation: checkCancellation) { tile, crop in
+            let request = makeTextRequest()
+            try VNImageRequestHandler(cgImage: crop, options: [:]).perform([request])
+            let observations = (request.results ?? []).compactMap { observation -> OCRLine? in
+                guard let candidate = observation.topCandidates(1).first else { return nil }
+                return OCRLine(text: candidate.string, normalizedBounds: tile.globalBounds(observation.boundingBox),
+                               confidence: candidate.confidence)
+            }
+            lines.append(observations, bounds: \.normalizedBounds) {
+                ($0.text.count, $0.confidence) > ($1.text.count, $1.confidence)
+            }
         }
+        return lines.values
     }
 }
