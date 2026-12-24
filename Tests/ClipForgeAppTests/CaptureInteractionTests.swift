@@ -124,6 +124,46 @@ import Testing
     withExtendedLifetime(controller) {}
 }
 
+@Test("Result preview closes immediately after choosing copy")
+@MainActor func resultPreviewDismissesAfterCopy() throws {
+    _ = NSApplication.shared
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("luma-result-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let image = try makeSolidImage(width: 20, height: 20, r: 10, g: 20, b: 30)
+    let data = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+    let url = directory.appendingPathComponent("shot.png")
+    try data.write(to: url)
+
+    let actions = ResultActions()
+    let controller = CaptureResultToolbarController(
+        pinWindowManager: PinWindowManager(resultActions: actions),
+        resultActions: actions
+    )
+    controller.show(asset: CaptureAsset(mode: .region, pixelWidth: 20, pixelHeight: 20, scale: 1, fileURL: url))
+    let panel = try #require(controller.previewWindow)
+    defer { panel.orderOut(nil) }
+    #expect(controller.activeAssetID != nil)
+
+    let event = try #require(NSEvent.keyEvent(
+        with: .keyDown,
+        location: .zero,
+        modifierFlags: .command,
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: panel.windowNumber,
+        context: nil,
+        characters: "c",
+        charactersIgnoringModifiers: "c",
+        isARepeat: false,
+        keyCode: 8
+    ))
+    #expect(panel.performKeyEquivalent(with: event))
+    #expect(controller.previewWindow == nil)
+    #expect(controller.activeAssetID == nil)
+}
+
 @Test("Window positions are flipped once around the primary screen, including vertically stacked displays")
 func windowCoordinates() {
     for (screenY, appKitY) in [(20, 780), (-500, 1300), (1080, -280)] {

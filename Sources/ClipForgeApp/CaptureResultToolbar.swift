@@ -14,7 +14,6 @@ final class CaptureResultToolbarController: NSObject {
     var previewWindow: NSWindow? { panel?.isVisible == true ? panel : nil }
     private var asset: CaptureAsset?
     var activeAssetID: UUID? { panel?.isVisible == true ? asset?.id : nil }
-    private var copyFeedbackTask: Task<Void, Never>?
 
     init(pinWindowManager: PinWindowManager, resultActions: ResultActions, onBlur: ((CaptureAsset) -> Void)? = nil) {
         self.pinWindowManager = pinWindowManager
@@ -37,8 +36,6 @@ final class CaptureResultToolbarController: NSObject {
             return
         }
         self.asset = asset
-        copyFeedbackTask?.cancel()
-        viewModel.justCopied = false
         viewModel.modeTitle = asset.previewTitle
         viewModel.dimensionText = "\(asset.pixelWidth) × \(asset.pixelHeight)"
 
@@ -70,19 +67,13 @@ final class CaptureResultToolbarController: NSObject {
     private func copyImage() {
         guard let asset else { return }
         guard resultActions.copyImage(asset: asset) else { return }
+        dismissPanel()
         onTourAction?(.copy)
-
-        copyFeedbackTask?.cancel()
-        viewModel.justCopied = true
-        copyFeedbackTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(1200))
-            guard !Task.isCancelled else { return }
-            self?.viewModel.justCopied = false
-        }
     }
 
     private func save() {
         guard let asset else { return }
+        dismissPanel()
         onTourAction?(.save)
         resultActions.saveImage(asset: asset)
     }
@@ -95,12 +86,14 @@ final class CaptureResultToolbarController: NSObject {
 
     private func ocr() {
         guard let asset else { return }
+        dismissPanel()
         onTourAction?(.ocr)
         resultActions.recognizeText(asset: asset)
     }
 
     private func translate() {
         guard let asset else { return }
+        dismissPanel()
         onTourAction?(.translate)
         resultActions.translateImage(asset: asset)
     }
@@ -112,9 +105,12 @@ final class CaptureResultToolbarController: NSObject {
     }
 
     private func close() {
-        viewModel.guide.dismiss()
         onTourAction?(.close)
-        copyFeedbackTask?.cancel()
+        dismissPanel()
+    }
+
+    private func dismissPanel() {
+        viewModel.guide.dismiss()
         panel?.orderOut(nil)
     }
 
@@ -279,7 +275,6 @@ private final class CaptureResultPreviewViewModel: ObservableObject {
     @Published var previewImage: NSImage?
     @Published var modeTitle: String = "区域截图"
     @Published var dimensionText: String = ""
-    @Published var justCopied: Bool = false
 
     var onPin: (() -> Void)?
     var onCopy: (() -> Void)?
@@ -437,12 +432,12 @@ private struct CaptureResultPreviewView: View {
             }
 
             ToolbarSVGActionButton(
-                icon: viewModel.justCopied ? .check : .copy,
-                title: viewModel.justCopied ? "已复制" : "复制",
+                icon: .copy,
+                title: "复制",
                 tooltipTitle: "复制",
                 shortcutHint: "⌘C",
                 tooltipAlignment: .top,
-                statusTint: viewModel.justCopied ? Color(nsColor: .systemGreen) : nil
+                statusTint: nil
             ) {
                 viewModel.onCopy?()
             }
