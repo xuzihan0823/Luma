@@ -185,6 +185,8 @@ struct OCRTextLayoutTests {
         let url = pair("https://example.org/my-file-", "release.zip")
         #expect(url.original == "https://example.org/my-file-\nrelease.zip")
         #expect(url.smart == "https://example.org/my-file-release.zip")
+        #expect(pair("See https://example.org", "for details.").smart == "See https://example.org for details.")
+        #expect(pair("Contact alice@example.com", "for help.").smart == "Contact alice@example.com for help.")
         #expect(pair("We use state-of-the-", "art tools.").smart == "We use state-of-the-art tools.")
         #expect(pair("The final total is", "3.14 dollars.").smart == "The final total is 3.14 dollars.")
         let email = [ocrBox("alice", x: 0.1, top: 0.1, width: 0.1, height: 0.03),

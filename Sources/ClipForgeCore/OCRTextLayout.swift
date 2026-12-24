@@ -533,7 +533,13 @@ public enum OCRTextLayout {
     private static func joinAcrossWrappedLines(_ output: inout String, previous left: String, next right: String) {
         let token = left.split(whereSeparator: { $0.isWhitespace }).last ?? ""
         if token.contains("://") || token.hasPrefix("www.") || token.contains("@") {
-            output += right; return
+            // A complete address may be followed by ordinary wrapped prose.
+            let continues = token.last.map { "/-_.@?&=#%".contains($0) } == true
+                || right.first.map { "/?#&".contains($0) } == true
+            if continues {
+                output += right
+                return
+            }
         }
         if left.hasSuffix("\u{00AD}") { output.removeLast(); output += right; return }
         // Preserve compound words and short prefixes. Join ordinary long English
