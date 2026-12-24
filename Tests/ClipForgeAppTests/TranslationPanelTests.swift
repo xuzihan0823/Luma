@@ -272,6 +272,43 @@ extension TranslationPanelTests {
         }
     }
 
+    @Test func providerAndLanguageAnimateOnOpenAndSelectionOnly() async throws {
+        let service = StreamStub()
+        try await withPanel(service) { panel, prefs in
+            let settings = TranslationSettings(provider: .deepL, targetLanguage: .en)
+            #expect(settings.save(to: prefs))
+            panel.showPreparedSource("sample", autoTranslate: false)
+            let motion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            for (popup, title) in [(panel.providerPopup, TranslationProviderKind.googleTranslate.displayName),
+                                   (panel.targetPopup, TranslationLanguage.ja.displayName)] {
+                let control: NSView
+                if #available(macOS 26, *) {
+                    control = try #require(popup.enclosingGlass)
+                } else {
+                    control = popup
+                }
+                let layer = try #require(control.layer)
+                #expect(layer.animation(forKey: "translationPopupBounce") == nil)
+                NotificationCenter.default.post(name: NSPopUpButton.willPopUpNotification, object: popup)
+                #expect((layer.animation(forKey: "translationPopupBounce") != nil) == motion)
+                #expect(popup.layer?.animation(forKey: "translationPopupFade") == nil)
+                layer.removeAnimation(forKey: "translationPopupBounce")
+
+                popup.selectItem(withTitle: title)
+                #expect(popup.sendAction(popup.action, to: popup.target))
+                #expect((layer.animation(forKey: "translationPopupBounce") != nil) == motion)
+                #expect((popup.layer?.animation(forKey: "translationPopupFade") != nil) == motion)
+                #expect(CATransform3DIsIdentity(layer.transform))
+                #expect(popup.layer?.opacity == 1)
+            }
+            #expect(panel.currentTranslationSettings().provider == .googleTranslate)
+            #expect(panel.currentTranslationSettings().targetLanguage == .ja)
+            #expect(TranslationSettings.load(from: prefs) == settings)
+            #expect(panel.translationTask == nil)
+            #expect(await service.inputs.isEmpty)
+        }
+    }
+
     @Test func minimumWindowFitsToolbarAndLongModelMenu() async throws {
         try await withPanel(StreamStub()) { panel, prefs in
             let model = String(repeating: "long-model-", count: 20)

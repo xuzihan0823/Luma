@@ -29,8 +29,10 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
     private let progress = NSProgressIndicator()
     let providerPopup = NSPopUpButton()
     let modelPopup = NSPopUpButton()
+    let targetPopup = NSPopUpButton()
+    private lazy var providerControl = popupControl(providerPopup)
     private lazy var modelControl = popupControl(modelPopup)
-    private let targetPopup = NSPopUpButton()
+    private lazy var targetControl = popupControl(targetPopup)
     private let copyButton = NSButton()
     private let translateButton = NSButton()
     private lazy var modes = NSSegmentedControl(labels: ["翻译", "双语对照", "原图覆盖"],
@@ -176,10 +178,48 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         return providers.indices.contains(index) ? providers[index] : nil
     }
 
-    @objc private func changeProvider() {
+    @objc private func changeTranslationOption(_ popup: NSPopUpButton) {
         invalidateTranslation()
-        if translateButton.isEnabled, let selectedProvider {
+        if popup === providerPopup, translateButton.isEnabled, let selectedProvider {
             setStatus("已切换到\(selectedProvider.displayName)，点「翻译」开始。")
+        }
+        animatePopup(popup, opening: false)
+    }
+
+    @objc private func popupWillOpen(_ notification: Notification) {
+        guard let popup = notification.object as? NSPopUpButton else { return }
+        animatePopup(popup, opening: true)
+    }
+
+    private func animatePopup(_ popup: NSPopUpButton, opening: Bool) {
+        guard popup.isEnabled, popup.window?.isVisible == true,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let control = popup === providerPopup ? providerControl : targetControl
+        guard let layer = control.layer else { return }
+
+        // Keep the menu anchor and hit area fixed while the capsule compresses around its center.
+        let x = layer.bounds.width * (0.5 - layer.anchorPoint.x)
+        let y = layer.bounds.height * (0.5 - layer.anchorPoint.y)
+        let scales: [CGFloat] = opening ? [1, 0.94, 1] : [0.94, 1.035, 0.994, 1]
+        let bounce = CAKeyframeAnimation(keyPath: "transform")
+        bounce.values = scales.map { scale in
+            var transform = CATransform3DMakeScale(scale, scale, 1)
+            transform.m41 = x * (1 - scale)
+            transform.m42 = y * (1 - scale)
+            return NSValue(caTransform3D: transform)
+        }
+        bounce.keyTimes = opening ? [0, 0.4, 1] : [0, 0.42, 0.75, 1]
+        bounce.duration = opening ? 0.16 : 0.30
+        bounce.timingFunctions = Array(repeating: CAMediaTimingFunction(name: .easeOut), count: scales.count - 1)
+        layer.add(bounce, forKey: "translationPopupBounce")
+
+        if !opening {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.35
+            fade.toValue = 1
+            fade.duration = 0.18
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            popup.layer?.add(fade, forKey: "translationPopupFade")
         }
     }
 
@@ -390,8 +430,13 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         if !ConfiguredTranslationService.isAppleTranslationAvailable {
             providerPopup.item(withTitle: TranslationProviderKind.apple.displayName)?.isEnabled = false
         }
-        providerPopup.target = self
-        providerPopup.action = #selector(changeProvider)
+        for popup in [providerPopup, targetPopup] {
+            popup.wantsLayer = true
+            popup.target = self
+            popup.action = #selector(changeTranslationOption(_:))
+            NotificationCenter.default.addObserver(self, selector: #selector(popupWillOpen(_:)),
+                                                   name: NSPopUpButton.willPopUpNotification, object: popup)
+        }
         providerPopup.setAccessibilityLabel("本次翻译服务")
         providerPopup.toolTip = "仅切换本次翻译服务，不改变默认设置"
         modelPopup.cell?.lineBreakMode = .byTruncatingMiddle
@@ -402,8 +447,6 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         modelPopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         modelPopup.widthAnchor.constraint(lessThanOrEqualToConstant: 250).isActive = true
         targetPopup.addItems(withTitles: TranslationLanguage.targetLanguages.map(\.displayName))
-        targetPopup.target = self
-        targetPopup.action = #selector(invalidateTranslation)
         targetPopup.setAccessibilityLabel("目标语言")
         let settings = NSButton(title: "翻译设置…", target: self, action: #selector(openTranslationSettings))
         if #available(macOS 26, *) {
@@ -415,8 +458,8 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
             translateButton.bezelColor = .controlAccentColor
             translateButton.tintProminence = .primary
         }
-        let service = row([popupControl(providerPopup), modelControl, spacer(),
-                           NSTextField(labelWithString: "译为"), popupControl(targetPopup), settings])
+        let service = row([providerControl, modelControl, spacer(),
+                           NSTextField(labelWithString: "译为"), targetControl, settings])
         guide.attach(.provider, to: service)
 
         let body = NSView(frame: NSRect(x: 0, y: 0, width: 660, height: 400))
@@ -496,6 +539,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         popup.isBordered = false
         popup.controlSize = .large
         let glass = NSGlassEffectView()
+        glass.wantsLayer = true
         glass.cornerRadius = 14
         let content = NSStackView(views: [popup])
         content.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 8)
