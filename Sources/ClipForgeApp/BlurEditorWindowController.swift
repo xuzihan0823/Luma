@@ -14,7 +14,7 @@ enum BlurEditorTool: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .smart: return "智能"
-        case .rectangle: return "矩形"
+        case .rectangle: return "框选"
         case .brush: return "画笔"
         }
     }
