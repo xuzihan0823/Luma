@@ -7,6 +7,7 @@ struct HotKeySettingsTabView: View {
         Form {
             Section {
                 hotKeyRow(title: "区域截图", selection: $viewModel.regionHotKey)
+                    .background(SpotlightAnchor { viewModel.regionPicker = $0 })
                 hotKeyRow(title: "全屏截图", selection: $viewModel.displayHotKey)
                 hotKeyRow(title: "窗口截图", selection: $viewModel.windowHotKey)
                 hotKeyRow(title: "手动长截图", selection: $viewModel.longCaptureHotKey)

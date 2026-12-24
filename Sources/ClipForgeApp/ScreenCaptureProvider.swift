@@ -199,6 +199,7 @@ enum FrozenWindowCropper {
 
 struct ScreenCaptureProvider: CaptureProvider {
     private let assetDirectory: URL
+    private let showRegionHint: @MainActor @Sendable () -> Bool
     private let onLongCaptureAction: (@MainActor @Sendable (LongCaptureCompletionAction) -> Void)?
     private let displayFilterCache: DisplayFilterCache<SendableContentFilter>
 
@@ -218,10 +219,12 @@ struct ScreenCaptureProvider: CaptureProvider {
 
     init(
         assetDirectory: URL = AssetStore.defaultRootURL,
+        showRegionHint: @escaping @MainActor @Sendable () -> Bool = { false },
         onLongCaptureAction: (@MainActor @Sendable (LongCaptureCompletionAction) -> Void)? = nil,
         displayFilterCache: DisplayFilterCache<SendableContentFilter> = ScreenCaptureProvider.sharedDisplayFilterCache
     ) {
         self.assetDirectory = assetDirectory
+        self.showRegionHint = showRegionHint
         self.onLongCaptureAction = onLongCaptureAction
         self.displayFilterCache = displayFilterCache
     }
@@ -332,7 +335,9 @@ struct ScreenCaptureProvider: CaptureProvider {
         let screenFrame = screenInfo.frame == .zero
             ? CGRect(origin: .zero, size: captured.pointSize)
             : screenInfo.frame
-        let selection = try await SelectionOverlayController.select(screenFrame: screenFrame, frozenImage: captured.image)
+        let selection = try await SelectionOverlayController.select(
+            screenFrame: screenFrame, frozenImage: captured.image, showHint: showRegionHint()
+        )
         let mapper = PixelCoordinateMapper(pointSize: screenFrame.size, scale: captured.scale)
         let pixelRect = mapper.pixelRect(for: selection)
 

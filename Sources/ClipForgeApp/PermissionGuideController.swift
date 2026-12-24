@@ -17,6 +17,8 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
     private var didObserveSettingsWindow = false
     private var missingSettingsWindowTicks = 0
     private var isDraggingHUDManually = false
+    private var onReady: (() -> Void)?
+    private var onLater: (() -> Void)?
 
     init(hotKeyPreferencesProvider: @escaping () -> HotKeyPreferences = { HotKeyPreferences.load() }) {
         self.hotKeyPreferencesProvider = hotKeyPreferencesProvider
@@ -33,7 +35,14 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
             self?.relaunchApp()
         }
         viewModel.onDismiss = { [weak self] in
+            let later = self?.onLater
             self?.dismissAll()
+            later?()
+        }
+        viewModel.onStart = { [weak self] in
+            let ready = self?.onReady
+            self?.dismissAll()
+            ready?()
         }
         viewModel.onBackFromHUD = { [weak self] in
             self?.returnFromHUDToMainGuide()
@@ -54,7 +63,10 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
         refreshPermissionState()
     }
 
-    func show() {
+    func show(onReady: (() -> Void)? = nil, onLater: (() -> Void)? = nil) {
+        self.onReady = onReady
+        self.onLater = onLater
+        viewModel.startsTour = onReady != nil
         UserDefaults.standard.set(true, forKey: Self.didShowUserDefaultsKey)
         viewModel.hotKeys = hotKeyPreferencesProvider()
         refreshPermissionState()
@@ -74,6 +86,9 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         if (notification.object as? NSPanel) === onboardingPanel, dragHudPanel?.isVisible != true {
             stopPermissionPolling()
+            onLater?()
+            onReady = nil
+            onLater = nil
         }
     }
 
@@ -132,6 +147,8 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
     }
 
     private func dismissAll() {
+        onReady = nil
+        onLater = nil
         hideDragHUD()
         onboardingPanel?.orderOut(nil)
         stopPermissionPolling()
@@ -415,6 +432,8 @@ private final class FirstMouseGlassEffectView: NSGlassEffectView {
 
 @MainActor
 final class PermissionGuideViewModel: ObservableObject {
+    @Published var startsTour = false
+    var onStart: (() -> Void)?
     @Published var status: ScreenRecordingPermissionStatus = .unchecked
     @Published var errorMessage: String?
     @Published var didOpenSettings = false
@@ -738,9 +757,9 @@ private struct OnboardingMainView: View {
             Spacer(minLength: 16)
 
             Button {
-                viewModel.onDismiss?()
+                viewModel.onStart?()
             } label: {
-                Text("开始使用")
+                Text(viewModel.startsTour ? "设置快捷键并试截" : "开始使用")
                     .font(.system(size: 13.5, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .frame(height: 36)

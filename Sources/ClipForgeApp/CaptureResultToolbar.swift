@@ -9,6 +9,9 @@ final class CaptureResultToolbarController: NSObject {
     private let onBlurAsset: ((CaptureAsset) -> Void)?
     private let viewModel = CaptureResultPreviewViewModel()
     private var panel: NSPanel?
+    var toolbarAnchor: NSView? { viewModel.toolbarAnchor ?? panel?.contentView }
+    var onTourAction: ((ClipForgeShortcut) -> Void)?
+    var previewWindow: NSWindow? { panel?.isVisible == true ? panel : nil }
     private var asset: CaptureAsset?
     var activeAssetID: UUID? { panel?.isVisible == true ? asset?.id : nil }
     private var copyFeedbackTask: Task<Void, Never>?
@@ -42,6 +45,7 @@ final class CaptureResultToolbarController: NSObject {
 
         let cardSize = computeCardSize(for: asset, image: loadedImage)
         let panel = makePanelIfNeeded(initialSize: cardSize)
+        panel.level = .floating
 
         let targetFrame = anchoredPanelFrame(size: cardSize)
         panel.setFrame(targetFrame, display: true)
@@ -59,6 +63,7 @@ final class CaptureResultToolbarController: NSObject {
     private func copyImage() {
         guard let asset else { return }
         guard resultActions.copyImage(asset: asset) else { return }
+        onTourAction?(.copy)
 
         copyFeedbackTask?.cancel()
         viewModel.justCopied = true
@@ -71,6 +76,7 @@ final class CaptureResultToolbarController: NSObject {
 
     private func save() {
         guard let asset else { return }
+        onTourAction?(.save)
         resultActions.saveImage(asset: asset)
     }
 
@@ -82,6 +88,7 @@ final class CaptureResultToolbarController: NSObject {
 
     private func ocr() {
         guard let asset else { return }
+        onTourAction?(.ocr)
         resultActions.recognizeText(asset: asset)
     }
 
@@ -92,6 +99,7 @@ final class CaptureResultToolbarController: NSObject {
     }
 
     private func close() {
+        onTourAction?(.close)
         copyFeedbackTask?.cancel()
         panel?.orderOut(nil)
     }
@@ -251,6 +259,7 @@ private final class ResultFirstMouseGlassEffectView: NSGlassEffectView {
 
 @MainActor
 private final class CaptureResultPreviewViewModel: ObservableObject {
+    weak var toolbarAnchor: NSView?
     @Published var previewImage: NSImage?
     @Published var modeTitle: String = "区域截图"
     @Published var dimensionText: String = ""
@@ -300,6 +309,7 @@ private struct CaptureResultPreviewView: View {
                     .zIndex(1)
                 imagePreviewStage
                 actionToolbar
+                    .background(SpotlightAnchor { viewModel.toolbarAnchor = $0 })
                     .zIndex(2)
             }
             .padding(.horizontal, 12)
