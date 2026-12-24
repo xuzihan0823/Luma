@@ -114,17 +114,30 @@ struct OCRLineCollector {
         guard overlap.width > 0 else { return nil }
         // Locate an unambiguous string inside the shared area, away from both
         // crop edges. Text outside that anchor comes from the uncut side.
-        let left = lhs.text, right = rhs.text
-        let span = min(right.count, Int((overlap.width / b.width * Double(right.count)).rounded()))
-        guard span >= 4 else { return nil }
-        let length = min(16, max(4, span / 2))
-        let anchor = right.dropFirst((span - length) / 2).prefix(length)
-        guard let match = left.range(of: anchor, options: .backwards),
-              left.range(of: anchor) == match, right.range(of: anchor)?.lowerBound == anchor.startIndex else { return nil }
-        let expected = overlap.width / a.width * Double(left.count)
-        let actual = Double(left[match.lowerBound...].count + (span - length) / 2)
-        guard abs(actual - expected) <= max(3, expected * 0.35) else { return nil }
-        let joined = String(left[..<match.lowerBound]) + right[anchor.startIndex...]
-        return OCRLine(text: joined, normalizedBounds: a.union(b), confidence: min(lhs.confidence, rhs.confidence))
+        func join(_ left: String, _ right: String) -> String? {
+            let span = min(right.count, Int((overlap.width / b.width * Double(right.count)).rounded()))
+            guard span >= 4 else { return nil }
+            let length = min(16, max(4, span / 2))
+            let anchor = right.dropFirst((span - length) / 2).prefix(length)
+            guard let match = left.range(of: anchor, options: .backwards),
+                  left.range(of: anchor) == match,
+                  right.range(of: anchor)?.lowerBound == anchor.startIndex,
+                  right.range(of: anchor, options: .backwards)?.lowerBound == anchor.startIndex else { return nil }
+            let expected = overlap.width / a.width * Double(left.count)
+            let actual = Double(left[match.lowerBound...].count + (span - length) / 2)
+            guard abs(actual - expected) <= max(3, expected * 0.35) else { return nil }
+            return String(left[..<match.lowerBound]) + right[anchor.startIndex...]
+        }
+        guard let joined = join(lhs.text, rhs.text) else { return nil }
+        let original: String
+        if lhs.text == lhs.originalText && rhs.text == rhs.originalText {
+            original = joined
+        } else {
+            // A corrected anchor may be missing from the first readings.
+            // Keep both fragments when we cannot safely align them.
+            original = join(lhs.originalText, rhs.originalText) ?? lhs.originalText + "\n" + rhs.originalText
+        }
+        return OCRLine(text: joined, normalizedBounds: a.union(b),
+                       confidence: min(lhs.confidence, rhs.confidence), originalText: original)
     }
 }

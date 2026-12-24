@@ -46,3 +46,13 @@ import Testing
     #expect(output.smart == "订单记录")
     #expect(!OCRReading.suspicious("The C# programming language"))
 }
+
+@Test func stitchedLineRetainsFirstReadingBeforeRepair() throws {
+    let left = OCRLine(text: "订单记录 bravo charlie delta ech?", normalizedBounds: CGRect(x: 0, y: 0, width: 0.3, height: 0.05),
+                       confidence: 1, originalText: "ìJ#ì2* bravo charlie delta ech?")
+    let right = OCRLine(text: "vo charlie delta echo foxtrot golf", normalizedBounds: CGRect(x: 0.09, y: 0, width: 0.34, height: 0.05),
+                        confidence: 1)
+    let joined = try #require(OCRLineCollector.stitch(left, right))
+    #expect(joined.originalText == "ìJ#ì2* bravo charlie delta echo foxtrot golf")
+    #expect(joined.text == "订单记录 bravo charlie delta echo foxtrot golf")
+}
