@@ -53,10 +53,9 @@ import Testing
     let toolbar = try #require(panel.toolbar)
     let group = try #require(toolbar.items.first { $0.itemIdentifier.rawValue == "redaction.tools" })
     let picker = try #require(group.view as? NSHostingView<RedactionToolPicker>)
-    let popup = try #require(toolbar.items.compactMap { $0.view as? NSPopUpButton }.first)
+    let popup = try #require(toolbar.items.first { $0.itemIdentifier.rawValue == "redaction.style" }?.view as? NSButton)
     let parameters = try #require(toolbar.items.last?.view)
     #expect(picker.fittingSize.height == 36)
-    #expect(popup.itemTitles == BlurStyleKind.allCases.map(\.title))
     let pickerWidth = picker.fittingSize.width
 
     for tool in BlurEditorTool.allCases {
@@ -65,7 +64,7 @@ import Testing
         for style in BlurStyleKind.allCases {
             model.styleKind = style
             panel.layoutIfNeeded()
-            #expect(popup.titleOfSelectedItem == style.title)
+            #expect(popup.title == style.title)
             #expect(parameters.fittingSize == NSSize(width: tool == .brush ? 274 : 160, height: 36))
             #expect(toolbar.visibleItems?.count == toolbar.items.count)
         }
@@ -99,16 +98,25 @@ import Testing
         context: nil, eventNumber: 0, trackingNumber: 0, userData: nil
     ))
     let motionEnabled = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    let selectedStyle = popup.titleOfSelectedItem
+    let selectedStyle = popup.title
     popup.mouseEntered(with: hover)
     #expect((popup.layer?.animation(forKey: "styleHighlight") != nil) == motionEnabled)
     popup.layer?.removeAnimation(forKey: "styleChange")
-    NotificationCenter.default.post(name: NSPopUpButton.willPopUpNotification, object: popup)
+    popup.performClick(nil)
+    #expect(controller.stylePopover.isShown)
+    #expect(controller.stylePopover.animates == motionEnabled)
+    #expect(controller.stylePopover.behavior == .transient)
+    let list = try #require(controller.stylePopover.contentViewController as? NSHostingController<BlurStyleList>)
+    #expect(list.rootView.viewModel === model)
+    #expect(controller.stylePopover.contentSize == list.view.fittingSize)
+    #expect(controller.stylePopover.positioningRect == popup.bounds)
     #expect((popup.layer?.animation(forKey: "styleChange") != nil) == motionEnabled)
-    #expect(popup.titleOfSelectedItem == selectedStyle)
+    #expect(popup.title == selectedStyle)
 
     model.isExporting = true
     #expect(!group.isEnabled && !popup.isEnabled)
+    list.rootView.choose(.pixelate)
+    #expect(popup.title == selectedStyle)
     try tap(.brush)
     #expect(model.tool == .rectangle)
     model.isExporting = false

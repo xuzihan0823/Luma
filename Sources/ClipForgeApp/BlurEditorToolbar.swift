@@ -9,6 +9,7 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
     private let tools = NSToolbarItem(itemIdentifier: .init("redaction.tools"))
     private let style = NSToolbarItem(itemIdentifier: .init("redaction.style"))
     private let popup = StylePopUpButton()
+    let stylePopover = NSPopover()
     private let parameters = NSToolbarItem(itemIdentifier: .init("redaction.parameters"))
     private var subscriptions = Set<AnyCancellable>()
 
@@ -21,19 +22,21 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         tools.autovalidates = false
 
         style.label = "遮蔽样式"
-        popup.addItems(withTitles: BlurStyleKind.allCases.map(\.title))
+        popup.title = viewModel.styleKind.title
+        popup.bezelStyle = .texturedRounded
+        popup.image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+        popup.imagePosition = .imageTrailing
+        stylePopover.behavior = .transient
         popup.setAccessibilityLabel(style.label)
         popup.toolTip = "选择遮蔽样式"
         popup.target = self
-        popup.action = #selector(selectStyle)
+        popup.action = #selector(toggleStyleMenu)
         popup.wantsLayer = true
         popup.addTrackingArea(NSTrackingArea(
             rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited],
             owner: popup, userInfo: nil
         ))
-        NotificationCenter.default.publisher(for: NSPopUpButton.willPopUpNotification, object: popup)
-            .sink { [weak self] _ in self?.popup.animate(.open) }
-            .store(in: &subscriptions)
         popup.sizeToFit()
         style.view = popup
         style.autovalidates = false
@@ -61,12 +64,14 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
 
         // Selection changes on the canvas and loading another image also update the toolbar.
         viewModel.$styleKind.removeDuplicates().sink { [weak self] kind in
-            self?.popup.selectItem(withTitle: kind.title)
+            self?.popup.title = kind.title
+            self?.popup.setAccessibilityValue(kind.title)
             self?.popup.animate(.selection)
         }.store(in: &subscriptions)
         viewModel.$isExporting.sink { [weak self] exporting in
             self?.tools.isEnabled = !exporting
             self?.popup.isEnabled = !exporting
+            if exporting { self?.stylePopover.close() }
         }.store(in: &subscriptions)
     }
 
@@ -91,14 +96,94 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         [tools, style, parameters].first { $0.itemIdentifier == identifier }
     }
 
-    @objc private func selectStyle() {
-        let index = popup.indexOfSelectedItem
-        guard !viewModel.isExporting, BlurStyleKind.allCases.indices.contains(index) else { return }
-        viewModel.selectStyleKind(BlurStyleKind.allCases[index])
+    @objc private func toggleStyleMenu() {
+        guard !viewModel.isExporting, popup.window?.isVisible == true else { return }
+        if stylePopover.isShown {
+            stylePopover.close()
+            return
+        }
+
+        popup.animate(.open)
+        stylePopover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let list = BlurStyleList(viewModel: viewModel) { [weak self] kind in
+            guard let self else { return }
+            stylePopover.close()
+            if let kind, !viewModel.isExporting { viewModel.selectStyleKind(kind) }
+        }
+        let host = NSHostingController(rootView: list)
+        stylePopover.contentViewController = host
+        stylePopover.contentSize = host.view.fittingSize
+        stylePopover.show(relativeTo: popup.bounds, of: popup, preferredEdge: popup.isFlipped ? .maxY : .minY)
     }
 }
 
-private final class StylePopUpButton: NSPopUpButton {
+struct BlurStyleList: View {
+    @ObservedObject var viewModel: BlurEditorViewModel
+    let choose: (BlurStyleKind?) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var focused: BlurStyleKind?
+    @State private var hovered: BlurStyleKind?
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(spacing: 2) {
+            ForEach(BlurStyleKind.allCases) { kind in
+                let selected = kind == viewModel.styleKind
+                let highlighted = kind == (hovered ?? focused)
+                Button {
+                    choose(kind)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .opacity(selected ? 1 : 0)
+                            .accessibilityHidden(true)
+                        Text(kind.title)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .foregroundStyle(highlighted ? Color.white : .primary)
+                    .background(highlighted ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .focusable()
+                .focused($focused, equals: kind)
+                .focusEffectDisabled()
+                .onHover { inside in
+                    if inside { hovered = kind }
+                    else if hovered == kind { hovered = nil }
+                }
+            }
+        }
+        .padding(6)
+        .frame(width: 144)
+        .fixedSize()
+        .onMoveCommand { direction in
+            guard direction == .down || direction == .up else { return }
+            let cases = BlurStyleKind.allCases
+            let index = cases.firstIndex(of: hovered ?? focused ?? viewModel.styleKind) ?? 0
+            hovered = nil
+            focused = cases[(index + (direction == .down ? 1 : -1) + cases.count) % cases.count]
+        }
+        .onKeyPress(.return) {
+            choose(hovered ?? focused ?? viewModel.styleKind)
+            return .handled
+        }
+        .onExitCommand { choose(nil) }
+        .opacity(expanded ? 1 : 0)
+        .scaleEffect(expanded ? 1 : 0.93, anchor: .top)
+        .offset(y: expanded ? 0 : -6)
+        .onAppear {
+            focused = viewModel.styleKind
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { expanded = true }
+        }
+    }
+}
+
+private final class StylePopUpButton: NSButton {
     enum Feedback { case hover, open, selection }
 
     override func mouseEntered(with event: NSEvent) {
