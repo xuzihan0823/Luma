@@ -5,6 +5,7 @@ import SwiftUI
 enum SettingsTab: String, CaseIterable, Identifiable {
     case general
     case hotKeys
+    case recording
     case translation
 
     var id: String { rawValue }
@@ -13,6 +14,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "通用"
         case .hotKeys: return "快捷键"
+        case .recording: return "录制"
         case .translation: return "翻译"
         }
     }
@@ -21,6 +23,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general: .general
         case .hotKeys: .hotKeys
+        case .recording: .recording
         case .translation: .translation
         }
     }
@@ -29,6 +32,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "gearshape"
         case .hotKeys: return "command"
+        case .recording: return "record.circle"
         case .translation: return "globe"
         }
     }
@@ -57,6 +61,7 @@ final class SettingsViewModel: ObservableObject {
 
     // General
     let historyRetention: HistoryRetention
+    let recordingSettings: RecordingSettings
     @Published var defaultSaveDirectoryPath: String?
     @Published var generalStatus: SettingsFeedback?
 
@@ -130,6 +135,7 @@ final class SettingsViewModel: ObservableObject {
     init(
         hotKeyManager: GlobalHotKeyManager,
         historyRetention: HistoryRetention = HistoryRetention(),
+        recordingSettings: RecordingSettings = RecordingSettings(),
         keyStore: any TranslationKeyStore = KeychainStore(),
         translationDefaults: UserDefaults = .standard,
         httpClient: any TranslationHTTPClient = URLSessionTranslationHTTPClient(),
@@ -137,6 +143,7 @@ final class SettingsViewModel: ObservableObject {
     ) {
         self.hotKeyManager = hotKeyManager
         self.historyRetention = historyRetention
+        self.recordingSettings = recordingSettings
         self.keyStore = keyStore
         self.translationDefaults = translationDefaults
         self.httpClient = httpClient
@@ -217,6 +224,33 @@ final class SettingsViewModel: ObservableObject {
         } else {
             generalStatus = SettingsFeedback(message: "保存设置失败。", isError: true)
         }
+    }
+
+    // MARK: - Recording
+
+    var displayRecordingFolder: String {
+        (recordingSettings.folder.path as NSString).abbreviatingWithTildeInPath
+    }
+
+    func chooseRecordingFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "选择录制保存文件夹"
+        panel.prompt = "选择"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: recordingSettings.folder.path, isDirectory: &isDirectory),
+           isDirectory.boolValue {
+            panel.directoryURL = recordingSettings.folder
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        recordingSettings.folder = url
+    }
+
+    func resetRecordingFolder() {
+        recordingSettings.resetFolder()
     }
 
     // MARK: - HotKeys
@@ -564,11 +598,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     convenience init(
         hotKeyManager: GlobalHotKeyManager,
         historyRetention: HistoryRetention,
+        recordingSettings: RecordingSettings = RecordingSettings(),
         onTranslationSettingsChanged: (() -> Void)? = nil
     ) {
         self.init(viewModel: SettingsViewModel(
             hotKeyManager: hotKeyManager,
             historyRetention: historyRetention,
+            recordingSettings: recordingSettings,
             onTranslationSettingsChanged: onTranslationSettingsChanged
         ))
     }
@@ -665,6 +701,8 @@ private struct SettingsRootView: View {
             GeneralSettingsTabView(viewModel: viewModel)
         case .hotKeys:
             HotKeySettingsTabView(viewModel: viewModel)
+        case .recording:
+            RecordingSettingsTabView(viewModel: viewModel, recording: viewModel.recordingSettings)
         case .translation:
             TranslationSettingsTabView(viewModel: viewModel)
         }
@@ -942,6 +980,86 @@ private struct GeneralSettingsTabView: View {
                 }
             }
         }
+    }
+}
+
+private struct RecordingSettingsTabView: View {
+    @ObservedObject var viewModel: SettingsViewModel
+    @ObservedObject var recording: RecordingSettings
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("帧率", selection: $recording.options.fps) {
+                    ForEach(RecordingSettings.frameRates, id: \.self) { rate in
+                        Text("\(rate) fps").tag(rate)
+                    }
+                }
+                Picker("画质", selection: $recording.options.quality) {
+                    ForEach(RecordingQuality.allCases, id: \.self) { quality in
+                        Text(quality.rawValue).tag(quality)
+                    }
+                }
+                Picker("声音", selection: $recording.options.sound) {
+                    ForEach(RecordingSound.allCases, id: \.self) { sound in
+                        Text(sound.rawValue).tag(sound)
+                    }
+                }
+                Picker("倒计时", selection: $recording.options.countdown) {
+                    ForEach(RecordingSettings.countdownOptions, id: \.self) { seconds in
+                        Text(seconds == 0 ? "关闭" : "\(seconds) 秒").tag(seconds)
+                    }
+                }
+                Toggle("显示鼠标", isOn: $recording.options.cursor)
+            } header: {
+                Text("录制选项")
+            } footer: {
+                Text("修改后立即保存，在下一次录制时生效。")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder")
+                            .foregroundStyle(.secondary)
+                        Text(viewModel.displayRecordingFolder)
+                            .font(.callout)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.primary.opacity(0.06))
+                    )
+                    .help(recording.folder.path)
+
+                    HStack(spacing: 10) {
+                        Button("选择文件夹…") {
+                            viewModel.chooseRecordingFolder()
+                        }
+                        .modifier(SettingsGlassButtonModifier(prominent: false))
+                        if !recording.isDefaultFolder {
+                            Button("恢复默认") {
+                                viewModel.resetRecordingFolder()
+                            }
+                            .modifier(SettingsGlassButtonModifier(prominent: false))
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            } header: {
+                Text("录制保存位置")
+            } footer: {
+                Text("录制的 MP4 文件会保存到这个文件夹，完成后会在访达中显示。")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
     }
 }
 

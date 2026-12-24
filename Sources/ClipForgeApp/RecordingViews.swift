@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct RecordingSetup: View {
-    static let size = CGSize(width: 484, height: 368)
+    static let size = CGSize(width: 484, height: 240)
     @ObservedObject var model: RecordingCoordinator
 
     var body: some View {
@@ -21,41 +21,25 @@ struct RecordingSetup: View {
                 }
             }
             .controlSize(.large)
-            Grid(horizontalSpacing: 16, verticalSpacing: 12) {
-                GridRow {
-                    if model.mode != .window {
-                        choice("显示器", $model.displayID, NSScreen.screens.map(\.recordingID), wide: true) { id in
-                            NSScreen.screens.first { $0.recordingID == id }?.localizedName ?? "已断开"
-                        }.gridCellColumns(2)
-                    } else {
-                        Label("点击要录制的窗口，按 Esc 取消选择", systemImage: "cursorarrow.click")
-                            .foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 34)
-                            .gridCellColumns(2)
+            Group {
+                if model.mode != .window {
+                    choice("显示器", $model.displayID, NSScreen.screens.map(\.recordingID)) { id in
+                        NSScreen.screens.first { $0.recordingID == id }?.localizedName ?? "已断开"
                     }
-                }
-                GridRow {
-                    choice("帧率", $model.options.fps, [30, 60]) { "\($0) fps" }
-                    choice("画质", $model.options.quality, RecordingQuality.allCases) { $0.rawValue }
-                }
-                GridRow {
-                    choice("声音", $model.options.sound, RecordingSound.allCases) { $0.rawValue }
-                    choice("倒计时", $model.options.countdown, [0, 3, 5, 10]) { $0 == 0 ? "关闭" : "\($0) 秒" }
+                } else {
+                    Label("点击要录制的窗口，按 Esc 取消选择", systemImage: "cursorarrow.click")
+                        .foregroundStyle(.secondary)
                 }
             }
-            HStack {
-                Button { model.chooseFolder() } label: {
-                    Label("保存到 " + model.folder.lastPathComponent, systemImage: "folder")
-                        .lineLimit(1).truncationMode(.middle).frame(width: 186, height: 24)
-                }
-                .modifier(SettingsGlassButtonModifier(prominent: false))
-                .help("保存到 " + model.folder.path)
-                .accessibilityLabel("更改保存位置，当前为 " + model.folder.path)
-                Spacer()
-                Toggle("显示鼠标", isOn: $model.options.cursor).toggleStyle(.switch)
-            }
+            .frame(width: 412)
+            .frame(minHeight: 34)
             Spacer(minLength: 0)
             HStack {
-                Text("MP4 · 原生分辨率").font(.callout).foregroundStyle(.secondary)
+                Button { model.openSettings() } label: {
+                    Label("录制设置…", systemImage: "gearshape")
+                }
+                .modifier(SettingsGlassButtonModifier(prominent: false))
+                .help("在设置中调整帧率、画质、声音、倒计时、鼠标和保存位置")
                 Spacer()
                 Button("取消") { model.dismissSetup() }
                     .keyboardShortcut(.cancelAction)
@@ -84,7 +68,7 @@ struct RecordingSetup: View {
         }
     }
 
-    private func choice<T: Hashable>(_ title: String, _ selection: Binding<T>, _ values: [T], wide: Bool = false,
+    private func choice<T: Hashable>(_ title: String, _ selection: Binding<T>, _ values: [T],
                                      label: @escaping (T) -> String) -> some View {
         Menu {
             Picker(title, selection: selection) {
@@ -96,7 +80,7 @@ struct RecordingSetup: View {
                 Spacer(minLength: 0)
                 Text(label(selection.wrappedValue)).fontWeight(.medium).lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down").font(.caption2)
-            }.frame(width: wide ? 412 : 186, height: 24)
+            }.frame(maxWidth: .infinity, minHeight: 24)
         }
         .menuStyle(.button)
         .menuIndicator(.hidden)
