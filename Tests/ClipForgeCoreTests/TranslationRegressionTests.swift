@@ -43,3 +43,89 @@ struct TranslationRegressionTests {
         #expect(defaults.data(forKey: TranslationSettings.userDefaultsKey) == nil)
     }
 }
+
+private actor ModelListClient: TranslationHTTPClient {
+    let json: String
+    let status: Int
+    private(set) var requests: [URLRequest] = []
+
+    init(_ json: String, status: Int = 200) {
+        self.json = json
+        self.status = status
+    }
+
+    func send(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        let url = try #require(request.url)
+        return (Data(json.utf8), try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
+    }
+}
+
+extension TranslationRegressionTests {
+    @Test func modelDiscoveryUsesValidatedEndpointWithoutChatPayload() async throws {
+        let client = ModelListClient(#"{"data":[{"id":"provider/b"},{"id":" a "},{"id":"a"},{},{"id":" "}]}"#)
+        let base = "https://gateway.example/team/v1/chat/completions/?version=1"
+        let service = OpenAICompatibleTranslationService(
+            configuration: .init(baseURL: base, apiKey: " example ", model: ""), httpClient: client
+        )
+        #expect(try await service.fetchModels() == ["a", "provider/b"])
+        let request = try #require(await client.requests.first)
+        #expect(request.url?.absoluteString == "https://gateway.example/team/v1/models?version=1")
+        #expect(request.httpMethod == "GET")
+        #expect(request.httpBody == nil)
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer example")
+        let key = try OpenAICompatibleTranslationService.modelListKey(for: base)
+        #expect(try OpenAICompatibleTranslationService.modelListKey(for: "HTTPS://GATEWAY.example:443/team/v1/") == key)
+        #expect(try OpenAICompatibleTranslationService.modelListKey(for: "https://gateway.example/other/v1") != key)
+    }
+
+    @Test func discoveryRejectsUnsafeOrMissingCredentialsAndReportsBadResponses() async throws {
+        let client = ModelListClient(#"{"data":[]}"#)
+        for (url, key) in [("https://gateway.example", ""), ("http://gateway.example", "example")] {
+            let service = OpenAICompatibleTranslationService(
+                configuration: .init(baseURL: url, apiKey: key, model: ""), httpClient: client
+            )
+            await #expect(throws: TranslationError.self) { try await service.fetchModels() }
+        }
+        #expect(await client.requests.isEmpty)
+        let config = OpenAICompatibleTranslationService.Configuration(baseURL: "http://[::1]:11434/v1/", apiKey: "", model: "")
+        #expect(try await OpenAICompatibleTranslationService(configuration: config, httpClient: client).fetchModels().isEmpty)
+        let request = try #require(await client.requests.first)
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+        for invalid in [ModelListClient("{}", status: 401), ModelListClient("invalid")] {
+            await #expect(throws: TranslationError.self) {
+                try await OpenAICompatibleTranslationService(configuration: config, httpClient: invalid).fetchModels()
+            }
+        }
+    }
+}
+
+extension TranslationRegressionTests {
+    @Test func modelListsRoundTripWithoutBreakingOlderSettings() throws {
+        let suite = "Luma.ModelList.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var settings = TranslationSettings(provider: .openAICompatible, openAIModel: "legacy")
+        #expect(settings.save(to: defaults))
+        settings = TranslationSettings.load(from: defaults)
+        #expect(settings.modelLists == nil)
+        #expect(settings.openAIModel == "legacy")
+        var models = OpenAIModelList()
+        for id in ["legacy", " second ", "second", "  "] { models.add(id) }
+        #expect(models.ids == ["legacy", "second"])
+        models.select("second")
+        models.select("missing")
+        #expect(models.selected == "second")
+        settings.modelLists = ["example": models]
+        settings.openAIModel = models.selected
+        #expect(settings.save(to: defaults))
+        #expect(TranslationSettings.load(from: defaults) == settings)
+        models.remove("second")
+        #expect(models.selected == "legacy")
+        models.remove("legacy")
+        #expect(models.selected.isEmpty)
+        settings.openAIModel = models.selected
+        #expect(!settings.save(to: defaults))
+        #expect(TranslationSettings.load(from: defaults).openAIModel == "second")
+    }
+}

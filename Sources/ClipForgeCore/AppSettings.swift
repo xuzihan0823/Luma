@@ -252,12 +252,37 @@ public struct TranslationKeyAccount: Hashable, Sendable {
     }
 }
 
+public struct OpenAIModelList: Codable, Equatable, Sendable {
+    public private(set) var ids: [String] = []
+    public private(set) var selected = ""
+
+    public init() {}
+
+    public mutating func add(_ rawID: String) {
+        let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !ids.contains(id) else { return }
+        ids.append(id)
+        if selected.isEmpty { selected = id }
+    }
+
+    public mutating func select(_ id: String) {
+        if ids.contains(id) { selected = id }
+    }
+
+    public mutating func remove(_ id: String) {
+        ids.removeAll { $0 == id }
+        if selected == id { selected = ids.first ?? "" }
+    }
+}
+
 public struct TranslationSettings: Codable, Equatable, Sendable {
     public var provider: TranslationProviderKind
     public var sourceLanguage: TranslationLanguage
     public var targetLanguage: TranslationLanguage
     public var openAIBaseURL: String
     public var openAIModel: String
+    // Optional so settings written before model lists remain decodable.
+    public var modelLists: [String: OpenAIModelList]?
     public var deepLEndpointMode: DeepLEndpointMode
 
     public static let defaultOpenAIBaseURL = "https://api.openai.com/v1"
@@ -314,6 +339,9 @@ public struct TranslationSettings: Codable, Equatable, Sendable {
     public func save(to userDefaults: UserDefaults, beforeCommit: () throws -> Void) throws {
         let settings = sanitized()
         _ = try TranslationKeyAccount(settings: settings)
+        if settings.provider == .openAICompatible && settings.openAIModel.isEmpty {
+            throw TranslationError.invalidConfiguration("请先添加一个翻译模型。")
+        }
         let data = try JSONEncoder().encode(settings)
         try beforeCommit()
         userDefaults.set(data, forKey: Self.userDefaultsKey)

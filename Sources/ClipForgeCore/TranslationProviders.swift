@@ -100,20 +100,46 @@ public struct OpenAICompatibleTranslationService: TranslationService {
         self.httpClient = httpClient
     }
 
+    public func fetchModels() async throws -> [String] {
+        let request = try authorizedRequest(resource: "/models")
+        let (data, response) = try await performHTTP(request, via: httpClient)
+        guard (200..<300).contains(response.statusCode) else {
+            throw Self.mapHTTPError(statusCode: response.statusCode, data: data)
+        }
+        struct ListResponse: Decodable {
+            struct Model: Decodable { let id: String? }
+            let data: [Model]
+        }
+        guard let list = try? JSONDecoder().decode(ListResponse.self, from: data) else {
+            throw TranslationError.failed("无法解析模型列表，请检查接口地址或手动添加模型。")
+        }
+        let ids = list.data.compactMap { $0.id?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return Set(ids.filter { !$0.isEmpty }).sorted()
+    }
+
+    private func authorizedRequest(resource: String) throws -> URLRequest {
+        let (endpoint, origin) = try Self.resolveEndpoint(from: configuration.baseURL, resource: resource)
+        let apiKey = configuration.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if apiKey.isEmpty && !origin.isLoopback {
+            throw TranslationError.invalidConfiguration("请先在设置中填写 OpenAI 兼容接口的 API Key。")
+        }
+        var request = URLRequest(url: endpoint)
+        request.timeoutInterval = 30
+        if !apiKey.isEmpty {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        return request
+    }
+
     public func translate(_ request: TranslationRequest) async throws -> TranslationResult {
         guard request.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
             throw TranslationError.emptyInput
         }
 
-        let (endpoint, origin) = try Self.resolveEndpoint(from: configuration.baseURL)
+        var urlRequest = try authorizedRequest(resource: "/chat/completions")
         let model = configuration.model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard model.isEmpty == false else {
             throw TranslationError.invalidConfiguration("请先在设置中填写模型名称（例如 gpt-4o-mini）。")
-        }
-
-        let apiKey = configuration.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if apiKey.isEmpty && !origin.isLoopback {
-            throw TranslationError.invalidConfiguration("请先在设置中填写 OpenAI 兼容接口的 API Key。")
         }
 
         let targetLang = TranslationLanguage.fromIdentifier(request.targetLanguage)
@@ -146,13 +172,8 @@ public struct OpenAICompatibleTranslationService: TranslationService {
             ]
         )
 
-        var urlRequest = URLRequest(url: endpoint)
         urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 30
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if apiKey.isEmpty == false {
-            urlRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        }
         urlRequest.httpBody = try JSONEncoder().encode(payload)
 
         let (data, response) = try await performHTTP(urlRequest, via: httpClient)
@@ -194,7 +215,15 @@ public struct OpenAICompatibleTranslationService: TranslationService {
         try resolveEndpoint(from: rawBaseURL).url
     }
 
-    static func resolveEndpoint(from rawBaseURL: String) throws -> (url: URL, origin: TranslationOrigin) {
+    // Separate model catalogs for different API paths on the same gateway.
+    public static func modelListKey(for baseURL: String) throws -> String {
+        let (url, origin) = try resolveEndpoint(from: baseURL)
+        return origin.identifier + url.path(percentEncoded: true)
+    }
+
+    static func resolveEndpoint(
+        from rawBaseURL: String, resource: String = "/chat/completions"
+    ) throws -> (url: URL, origin: TranslationOrigin) {
         let trimmed = rawBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.isEmpty == false else {
             throw TranslationError.invalidConfiguration("请先在设置中填写 OpenAI 兼容接口的 Base URL。")
@@ -205,7 +234,9 @@ public struct OpenAICompatibleTranslationService: TranslationService {
         }
         var path = parts.percentEncodedPath
         while path.hasSuffix("/") { path.removeLast() }
-        parts.percentEncodedPath = path.hasSuffix("/chat/completions") ? path : path + "/chat/completions"
+        let chatPath = "/chat/completions"
+        if path.hasSuffix(chatPath) { path.removeLast(chatPath.count) }
+        parts.percentEncodedPath = path + resource
         guard let url = parts.url else {
             throw TranslationError.invalidConfiguration("Base URL 格式无效。")
         }
