@@ -56,6 +56,7 @@ final class SettingsViewModel: ObservableObject {
     }
 
     // General
+    let historyRetention: HistoryRetention
     @Published var defaultSaveDirectoryPath: String?
     @Published var generalStatus: SettingsFeedback?
 
@@ -128,12 +129,14 @@ final class SettingsViewModel: ObservableObject {
 
     init(
         hotKeyManager: GlobalHotKeyManager,
+        historyRetention: HistoryRetention = HistoryRetention(),
         keyStore: any TranslationKeyStore = KeychainStore(),
         translationDefaults: UserDefaults = .standard,
         httpClient: any TranslationHTTPClient = URLSessionTranslationHTTPClient(),
         onTranslationSettingsChanged: (() -> Void)? = nil
     ) {
         self.hotKeyManager = hotKeyManager
+        self.historyRetention = historyRetention
         self.keyStore = keyStore
         self.translationDefaults = translationDefaults
         self.httpClient = httpClient
@@ -560,10 +563,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     convenience init(
         hotKeyManager: GlobalHotKeyManager,
+        historyRetention: HistoryRetention,
         onTranslationSettingsChanged: (() -> Void)? = nil
     ) {
         self.init(viewModel: SettingsViewModel(
             hotKeyManager: hotKeyManager,
+            historyRetention: historyRetention,
             onTranslationSettingsChanged: onTranslationSettingsChanged
         ))
     }
@@ -926,6 +931,7 @@ private struct GeneralSettingsTabView: View {
                 Text("点击保存截图（⌘S）时，保存面板会自动定位到这里。")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            HistoryRetentionSection(retention: viewModel.historyRetention)
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)

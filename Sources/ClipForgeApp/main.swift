@@ -36,12 +36,13 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     )
     private var historyTask: Task<Void, Never>?
     private var screenParametersObserver: NSObjectProtocol?
-    private static let retentionKey = "ClipForge.historyRetentionDays"
+    private lazy var historyRetention = HistoryRetention(onChange: { [weak self] in
+        Task { await self?.refreshHistory(cleanup: true) }
+    })
     private static let retentionStartKey = "ClipForge.historyRetentionStart"
     private let firstRun = FirstRunProgress()
     private lazy var guide = SpotlightGuide()
     private var guideStep: GuideStep?
-    private var retentionDays: Int { UserDefaults.standard.object(forKey: Self.retentionKey) as? Int ?? 7 }
     private lazy var resultActions = ResultActions(
         onOpenTranslationSettings: { [weak self] in
             self?.showSettings(tab: .translation)
@@ -59,6 +60,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     )
     private lazy var settingsWindow = SettingsWindowController(
         hotKeyManager: hotKeyManager,
+        historyRetention: historyRetention,
         onTranslationSettingsChanged: { [weak self] in
             self?.resultActions.refreshTranslationSettings()
         }
@@ -328,6 +330,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
 
     private func refreshHistory(cleanup: Bool = false, clearBefore: Date? = nil) async {
         var removed = Set<UUID>()
+        let retentionDays = historyRetention.days
         if clearBefore != nil || (cleanup && retentionDays > 0) {
             var active = pinWindowManager.activeAssetIDs.union(resultActions.activeTextAssets)
             if let id = blurEditor?.activeAssetID { active.insert(id) }
@@ -358,12 +361,12 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         historyMenu.addItem(.separator())
         historyMenu.addItem(withTitle: "在访达中显示截图目录", action: #selector(showHistoryFolder), keyEquivalent: "")
         let retention = NSMenu(title: "新截图保留时间")
-        for days in [1, 7, 30, 0] {
-            let item = retention.addItem(withTitle: days == 0 ? "永久保留" : "\(days) 天",
+        for days in HistoryRetention.options {
+            let item = retention.addItem(withTitle: HistoryRetention.label(days),
                                          action: #selector(setRetention(_:)), keyEquivalent: "")
             item.target = self
             item.tag = days
-            item.state = days == retentionDays ? .on : .off
+            item.state = days == historyRetention.days ? .on : .off
         }
         historyMenu.addItem(withTitle: "新截图保留时间", action: nil, keyEquivalent: "").submenu = retention
         historyMenu.addItem(withTitle: "清理未打开的截图…", action: #selector(clearHistory), keyEquivalent: "")
@@ -386,17 +389,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     }
 
     @objc private func setRetention(_ item: NSMenuItem) {
-        guard item.tag != retentionDays else { return }
-        if item.tag > 0 && (retentionDays == 0 || item.tag < retentionDays) {
-            let alert = NSAlert()
-            alert.messageText = "将新截图保留时间缩短到 \(item.tag) 天？"
-            alert.informativeText = "启用历史管理后创建、已超过期限的截图将被永久清理。正在预览、编辑或贴图的截图会等到关闭后再清理。旧版截图和另存的文件不受影响。"
-            alert.addButton(withTitle: "取消")
-            alert.addButton(withTitle: "缩短并清理").hasDestructiveAction = true
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
-        }
-        UserDefaults.standard.set(item.tag, forKey: Self.retentionKey)
-        Task { await refreshHistory(cleanup: true) }
+        historyRetention.select(item.tag)
     }
 
     @objc private func clearHistory() {
