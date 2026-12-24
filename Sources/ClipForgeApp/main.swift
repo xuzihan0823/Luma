@@ -17,7 +17,10 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
     private var assetStore: AssetStore!
     private var blurEditor: BlurEditorWindowController?
     private var pendingLongCaptureAction: LongCaptureCompletionAction = .preview
-    private let historyMenu = NSMenu(title: "截图历史")
+    private let historyMenu = NSMenu(title: "最近截图与管理")
+    private lazy var historyPanel = CaptureHistoryPanelController(
+        store: assetStore, copy: resultActions.copyImage, save: resultActions.saveImage
+    )
     private var historyTask: Task<Void, Never>?
     private var screenParametersObserver: NSObjectProtocol?
     private static let retentionKey = "ClipForge.historyRetentionDays"
@@ -160,7 +163,8 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         menu.addItem(NSMenuItem(title: "提取最近截图文字", action: #selector(ocrLatest), keyEquivalent: "o"))
         menu.addItem(NSMenuItem(title: "翻译最近截图", action: #selector(translateLatest), keyEquivalent: "t"))
         menu.addItem(NSMenuItem(title: "模糊最近截图", action: #selector(blurLatest), keyEquivalent: "b"))
-        menu.addItem(withTitle: "截图历史", action: nil, keyEquivalent: "").submenu = historyMenu
+        menu.addItem(withTitle: "截图历史…", action: #selector(showHistoryPanel), keyEquivalent: "")
+        menu.addItem(withTitle: historyMenu.title, action: nil, keyEquivalent: "").submenu = historyMenu
         menu.addItem(NSMenuItem(title: "屏幕录制权限设置…", action: #selector(showPermissionGuide), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "使用引导…", action: #selector(startGuide), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ","))
@@ -277,6 +281,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
             var active = pinWindowManager.activeAssetIDs
             if let id = blurEditor?.activeAssetID { active.insert(id) }
             if let id = resultToolbar.activeAssetID { active.insert(id) }
+            if let id = historyPanel.activeAssetID { active.insert(id) }
             let start = UserDefaults.standard.object(forKey: Self.retentionStartKey) as? Date ?? .now
             let cutoff = clearBefore ?? Date().addingTimeInterval(-Double(retentionDays) * 86400)
             do {
@@ -288,6 +293,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         }
         await coordinator.restoreLatest(removing: removed)
         let recent = await assetStore.recentAssets(limit: 10)
+        historyPanel.refreshIfOpen()
         historyMenu.removeAllItems()
         if recent.isEmpty { historyMenu.addItem(withTitle: "暂无截图", action: nil, keyEquivalent: "") }
         for asset in recent {
@@ -309,6 +315,10 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVal
         historyMenu.addItem(withTitle: "新截图保留时间", action: nil, keyEquivalent: "").submenu = retention
         historyMenu.addItem(withTitle: "清理未打开的截图…", action: #selector(clearHistory), keyEquivalent: "")
         for row in historyMenu.items where row.action != nil { row.target = self }
+    }
+
+    @objc private func showHistoryPanel() {
+        historyPanel.show()
     }
 
     @objc private func showHistoryItem(_ item: NSMenuItem) {

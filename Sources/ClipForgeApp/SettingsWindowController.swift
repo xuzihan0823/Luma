@@ -439,60 +439,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private func makeWindowIfNeeded() -> NSWindow {
         if let window { return window }
 
-        let initialSize = CGSize(width: 580, height: 520)
-        let rect = CGRect(origin: .zero, size: initialSize)
-        let hostingView = NSHostingView(rootView: SettingsRootView(viewModel: viewModel))
-        hostingView.sizingOptions = []
-        hostingView.autoresizingMask = [.width, .height]
-        hostingView.frame = rect
-
-        let window = SettingsClosableWindow(
-            contentRect: rect,
-            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
+        let window = GlassPanelWindow(
+            title: "Luma 设置", initialSize: CGSize(width: 580, height: 520),
+            rootView: SettingsRootView(viewModel: viewModel)
         )
-        window.title = "Luma 设置"
         window.delegate = self
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.isMovableByWindowBackground = true
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = true
-        window.isReleasedWhenClosed = false
-
-        if #available(macOS 26.0, *) {
-            let glassView = NSGlassEffectView(frame: rect)
-            glassView.style = .regular
-            glassView.autoresizingMask = [.width, .height]
-            glassView.contentView = hostingView
-            window.contentView = glassView
-        } else {
-            let effectView = NSVisualEffectView(frame: rect)
-            effectView.material = .hudWindow
-            effectView.blendingMode = .behindWindow
-            effectView.state = .active
-            effectView.autoresizingMask = [.width, .height]
-            effectView.addSubview(hostingView)
-            window.contentView = effectView
-        }
-
-        window.setContentSize(initialSize)
-        window.center()
         self.window = window
         return window
-    }
-}
-
-private final class SettingsClosableWindow: NSWindow {
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if flags == .command, (event.charactersIgnoringModifiers?.lowercased() == "w" || event.keyCode == 13) {
-            performClose(nil)
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
     }
 }
 

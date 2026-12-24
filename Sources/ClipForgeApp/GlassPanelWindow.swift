@@ -1,0 +1,57 @@
+import AppKit
+import SwiftUI
+
+final class GlassPanelWindow: NSWindow {
+    convenience init<Content: View>(title: String, initialSize: CGSize, resizable: Bool = false, rootView: Content) {
+        let rect = CGRect(origin: .zero, size: initialSize)
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.sizingOptions = []
+        hostingView.autoresizingMask = [.width, .height]
+        hostingView.frame = rect
+
+        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+        if resizable { style.insert(.resizable) }
+        self.init(
+            contentRect: rect,
+            styleMask: style,
+            backing: .buffered,
+            defer: false
+        )
+        self.title = title
+        titleVisibility = .hidden
+        titlebarAppearsTransparent = true
+        isMovableByWindowBackground = true
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        isReleasedWhenClosed = false
+
+        if #available(macOS 26.0, *) {
+            let glassView = NSGlassEffectView(frame: rect)
+            glassView.style = .regular
+            glassView.autoresizingMask = [.width, .height]
+            glassView.contentView = hostingView
+            contentView = glassView
+        } else {
+            let effectView = NSVisualEffectView(frame: rect)
+            effectView.material = .hudWindow
+            effectView.blendingMode = .behindWindow
+            effectView.state = .active
+            effectView.autoresizingMask = [.width, .height]
+            effectView.addSubview(hostingView)
+            contentView = effectView
+        }
+
+        setContentSize(initialSize)
+        center()
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if flags == .command, (event.charactersIgnoringModifiers?.lowercased() == "w" || event.keyCode == 13) {
+            performClose(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}

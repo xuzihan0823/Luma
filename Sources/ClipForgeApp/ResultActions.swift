@@ -68,7 +68,8 @@ final class ResultActions {
         }
     }
 
-    func saveImage(asset: CaptureAsset) {
+    @discardableResult
+    func saveImage(asset: CaptureAsset) -> Bool {
         do {
             let data = try imageData(asset: asset)
             let panel = NSSavePanel()
@@ -77,10 +78,12 @@ final class ResultActions {
             if let defaultDirectory = GeneralSettings.load().resolvedSaveDirectoryURL() {
                 panel.directoryURL = defaultDirectory
             }
-            guard panel.runModal() == .OK, let url = panel.url else { return }
+            guard panel.runModal() == .OK, let url = panel.url else { return false }
             try data.write(to: url, options: .atomic)
+            return true
         } catch {
             showError(title: "保存失败", message: error.localizedDescription)
+            return false
         }
     }
 

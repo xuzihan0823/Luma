@@ -595,7 +595,7 @@ private struct ResultLegacyChromeModifier: ViewModifier {
     }
 }
 
-private extension CaptureMode {
+extension CaptureMode {
     var displayName: String {
         switch self {
         case .region: return "区域截图"
