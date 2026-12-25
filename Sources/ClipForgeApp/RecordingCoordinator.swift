@@ -8,6 +8,9 @@ final class RecordingCoordinator: ObservableObject {
     enum Phase { case idle, selecting, countdown, starting, recording, pausing, paused, saving }
     @Published private(set) var phase = Phase.idle
     @Published private(set) var seconds = 0
+    @Published private(set) var activeMicEnabled = false
+    @Published private(set) var microphoneLevel: Float = 0
+    @Published private(set) var audioWarning: String?
     @Published var mode = RecordingMode.region
     @Published var displayID = CGMainDisplayID()
 
@@ -73,7 +76,7 @@ final class RecordingCoordinator: ObservableObject {
     }
 
     private func showHUD() {
-        let size = RecordingControls.size
+        let size = RecordingControls.size(forMicrophone: activeMicEnabled)
         let rect = CGRect(origin: .zero, size: size)
         let panel = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
@@ -104,6 +107,7 @@ final class RecordingCoordinator: ObservableObject {
         phase = .selecting
         let token = UUID()
         let options = self.options
+        activeMicEnabled = options.sound.micEnabled
         let folder = self.folder
         generation = token
         preparation = Task { [weak self] in
@@ -113,6 +117,7 @@ final class RecordingCoordinator: ObservableObject {
                     guard await AVCaptureDevice.requestAccess(for: .audio) else {
                         throw CaptureError.unavailable("请在「系统设置 → 隐私与安全性 → 麦克风」允许 Luma 访问麦克风，或选择静音、系统声音。")
                     }
+                    try RecordingMicrophone.validate(options.microphoneID)
                 }
                 let target = try await RecordingTarget.select(mode, displayID: displayID)
                 try Task.checkCancellation()
@@ -155,21 +160,31 @@ final class RecordingCoordinator: ObservableObject {
     private func started(_ current: RecordingSession) {
         if stopRequested { finish(); return }
         phase = .recording
+        let interval = Duration.milliseconds(activeMicEnabled ? 100 : 250)
         timer = Task { [weak self] in
             while !Task.isCancelled {
-                let value = await current.writer.tick()
+                let status = await current.writer.tick()
                 guard !Task.isCancelled, self?.session === current else { return }
-                self?.seconds = Int(value)
-                try? await Task.sleep(for: .milliseconds(250))
+                if self?.seconds != Int(status.seconds) { self?.seconds = Int(status.seconds) }
+                if self?.microphoneLevel != status.microphoneLevel { self?.microphoneLevel = status.microphoneLevel }
+                if self?.audioWarning != status.audioWarning { self?.audioWarning = status.audioWarning }
+                try? await Task.sleep(for: interval)
             }
         }
+    }
+
+    private func stopTimer() {
+        timer?.cancel()
+        timer = nil
+        microphoneLevel = 0
+        audioWarning = nil
     }
 
     func togglePause() {
         guard canToggle, let current = session else { return }
         let pausing = phase == .recording
         phase = pausing ? .pausing : .starting
-        timer?.cancel()
+        stopTimer()
         Task {
             do {
                 if pausing {
@@ -213,7 +228,7 @@ final class RecordingCoordinator: ObservableObject {
     private func finish() {
         guard phase != .saving, let current = session else { return }
         phase = .saving
-        timer?.cancel()
+        stopTimer()
         Task {
             do { try await current.pause() } catch { issue = issue ?? error.localizedDescription }
             do {
@@ -244,12 +259,12 @@ final class RecordingCoordinator: ObservableObject {
         generation = UUID()
         session = nil
         preparation = nil
-        timer?.cancel()
-        timer = nil
+        stopTimer()
         hud?.close()
         hud = nil
         activity(false)
         phase = .idle
+        activeMicEnabled = false
         issue = nil
         stopRequested = false
         seconds = 0

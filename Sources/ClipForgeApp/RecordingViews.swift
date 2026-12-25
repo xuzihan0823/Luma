@@ -39,7 +39,7 @@ struct RecordingSetup: View {
                     Label("录制设置…", systemImage: "gearshape")
                 }
                 .modifier(SettingsGlassButtonModifier(prominent: false))
-                .help("在设置中调整帧率、画质、声音、倒计时、鼠标和保存位置")
+                .help("在设置中调整帧率、画质、声音、麦克风、倒计时、鼠标和保存位置")
                 Spacer()
                 Button("取消") { model.dismissSetup() }
                     .keyboardShortcut(.cancelAction)
@@ -91,16 +91,35 @@ struct RecordingSetup: View {
 }
 
 struct RecordingControls: View {
-    static let size = CGSize(width: 296, height: 60)
+    static func size(forMicrophone enabled: Bool) -> CGSize {
+        CGSize(width: enabled ? 380 : 296, height: 60)
+    }
     @ObservedObject var model: RecordingCoordinator
 
     var body: some View {
+        let size = Self.size(forMicrophone: model.activeMicEnabled)
         HStack(spacing: 10) {
             Image(systemName: model.phase == .paused ? "pause.fill" : "record.circle.fill")
                 .foregroundStyle(model.phase == .paused ? Color.orange : .red)
                 .accessibilityHidden(true)
-            Text(status).font(.headline.monospacedDigit()).lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(status).font(.headline.monospacedDigit())
+                if let warning = model.audioWarning {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text(warning)
+                    }
+                    .font(.caption.bold())
+                    .accessibilityElement(children: .combine)
+                    .help("录制继续进行，缺失的声音将以静音填补。请检查音频设备。")
+                }
+            }
+            .lineLimit(1)
+            .fixedSize()
             Spacer(minLength: 0)
+            if model.activeMicEnabled && model.phase == .recording {
+                RecordingMicrophoneMeter(level: model.microphoneLevel)
+            }
             if model.canToggle {
                 let paused = model.phase == .paused
                 action(paused ? "继续" : "暂停", icon: paused ? "play.fill" : "pause.fill", model.togglePause)
@@ -115,7 +134,7 @@ struct RecordingControls: View {
         }
         .buttonBorderShape(.circle)
         .padding(.horizontal, 16)
-        .frame(width: Self.size.width, height: Self.size.height)
+        .frame(width: size.width, height: size.height)
         .environment(\.controlActiveState, .key)
     }
 
@@ -132,5 +151,67 @@ struct RecordingControls: View {
         case .saving: "正在保存…"
         default: String(format: "%02d:%02d:%02d", model.seconds / 3600, model.seconds / 60 % 60, model.seconds % 60)
         }
+    }
+}
+
+struct RecordingMicrophoneMeter: View {
+    let level: Float
+
+    var body: some View {
+        let fraction = level.isFinite ? min(1, max(0, level)) : 0
+        HStack(spacing: 5) {
+            Image(systemName: "mic.fill").foregroundStyle(.secondary)
+            ProgressView(value: fraction)
+                .progressViewStyle(.linear)
+                .tint(fraction > 0.95 ? .orange : .green)
+                .frame(width: 58)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("麦克风输入电平")
+        .accessibilityValue(Text(fraction, format: .percent.precision(.fractionLength(0))))
+        .help("麦克风输入电平")
+    }
+}
+
+struct RecordingMicrophonePicker: View {
+    @Binding var selection: String?
+    @State private var devices: [RecordingMicrophone] = []
+
+    var body: some View {
+        let selected = devices.first { $0.id == selection }
+        let missing = selection != nil && selected == nil
+        let title = selected?.name ?? (missing ? "已断开，请重新选择" : "系统默认")
+        LabeledContent("麦克风") {
+            Menu {
+                Picker("麦克风", selection: $selection) {
+                    Text("系统默认").tag(String?.none)
+                    ForEach(devices) { device in
+                        Text(device.name).tag(Optional(device.id))
+                    }
+                    if missing {
+                        Text("已断开").tag(selection).disabled(true)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 5) {
+                    if missing {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    Text(title).lineLimit(1).truncationMode(.middle)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                }
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .modifier(SettingsGlassButtonModifier(prominent: false))
+            .buttonBorderShape(.capsule)
+            .frame(maxWidth: 300, alignment: .trailing)
+            .accessibilityLabel("麦克风")
+            .accessibilityValue(title)
+            .help(title)
+        }
+        .onAppear { devices = RecordingMicrophone.devices() }
+        .onReceive(RecordingMicrophone.changes) { devices = RecordingMicrophone.devices() }
     }
 }

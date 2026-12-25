@@ -3,12 +3,41 @@ import CoreGraphics
 import SwiftUI
 import ClipForgeCore
 
+/// Remember a successful check until a subsequent denial is actually shown.
+/// A passive menu warning must not consume the next launch reminder.
+@MainActor
+struct ScreenAccessReminder {
+    private let defaults: UserDefaults
+    private let key = "ClipForge.screenAccessGrantedSinceGuide"
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    func record(authorized: Bool, guideVisible: Bool = false) {
+        guard authorized || guideVisible else { return }
+        if defaults.object(forKey: key) as? Bool != authorized {
+            defaults.set(authorized, forKey: key)
+        }
+    }
+
+    func shouldPresentOnLaunch(authorized: Bool, progress: FirstRunProgress.Status?) -> Bool {
+        guard !authorized else { return false }
+        if let granted = defaults.object(forKey: key) as? Bool { return granted }
+        // Migrate older installations without treating “稍后设置” as an access loss.
+        switch progress {
+        case .completed, .skipped: return true
+        case .waitingForPermission, .deferred: return false
+        case nil: return !defaults.bool(forKey: PermissionGuideController.didShowUserDefaultsKey)
+        }
+    }
+}
+
 @MainActor
 final class PermissionGuideController: NSObject, NSWindowDelegate {
     static let didShowUserDefaultsKey = "ClipForge.didShowScreenRecordingPermissionGuide"
 
     private let hotKeyPreferencesProvider: () -> HotKeyPreferences
     private let viewModel: PermissionGuideViewModel
+    private let onAccessChecked: (Bool) -> Void
 
     private var onboardingPanel: NSPanel?
     private var dragHudPanel: NSPanel?
@@ -20,8 +49,12 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
     private var onReady: (() -> Void)?
     private var onLater: (() -> Void)?
 
-    init(hotKeyPreferencesProvider: @escaping () -> HotKeyPreferences = { HotKeyPreferences.load() }) {
+    init(
+        hotKeyPreferencesProvider: @escaping () -> HotKeyPreferences = { HotKeyPreferences.load() },
+        onAccessChecked: @escaping (Bool) -> Void = { _ in }
+    ) {
         self.hotKeyPreferencesProvider = hotKeyPreferencesProvider
+        self.onAccessChecked = onAccessChecked
         self.viewModel = PermissionGuideViewModel()
         super.init()
 
@@ -60,10 +93,21 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
     }
 
     @objc private func handleAppDidBecomeActive() {
-        refreshPermissionState()
+        if onboardingPanel?.isVisible == true || dragHudPanel?.isVisible == true {
+            refreshPermissionState()
+        }
     }
 
     func show(onReady: (() -> Void)? = nil, onLater: (() -> Void)? = nil) {
+        if onReady == nil {
+            if let hud = dragHudPanel, hud.isVisible { hud.orderFrontRegardless(); return }
+            if let panel = onboardingPanel, panel.isVisible {
+                refreshPermissionState()
+                panel.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+                return
+            }
+        }
         self.onReady = onReady
         self.onLater = onLater
         viewModel.startsTour = onReady != nil
@@ -177,7 +221,9 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
 
     private func refreshPermissionState() {
         let wasAuthorized = viewModel.status.isAuthorized
-        if CGPreflightScreenCaptureAccess() {
+        let authorized = CGPreflightScreenCaptureAccess()
+        onAccessChecked(authorized)
+        if authorized {
             viewModel.status = .authorized
             viewModel.errorMessage = nil
             viewModel.hudHintOverride = nil

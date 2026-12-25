@@ -98,6 +98,7 @@ func unreadableIndex() async throws {
     await #expect(throws: AssetStoreError.self) { try await store.registerCapture(owned) }
     #expect(!FileManager.default.fileExists(atPath: staging.path))
     await #expect(throws: AssetStoreError.self) { try await store.prune(since: .distantPast, before: .distantFuture, keeping: []) }
+    await #expect(throws: AssetStoreError.self) { try await store.remove([id], keeping: []) }
     #expect(try Data(contentsOf: index) == original)
 }
 
@@ -122,4 +123,40 @@ func storeRetention() async throws {
     let missing = try #require(images[3].fileURL)
     try FileManager.default.removeItem(at: missing)
     #expect(await AssetStore(rootURL: root).recentAssets(limit: 1) == [images[2]])
+}
+
+@Test("Manual removal commits only confirmed IDs, protects open captures and repairs the latest pointer")
+@MainActor func removeHistorySnapshot() async throws {
+    let root = try fixtureDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let original = root.appendingPathComponent("export.png")
+    try Data([2]).write(to: original)
+    let store = AssetStore(rootURL: root)
+    let coordinator = CaptureCoordinator(provider: SampleCapture(file: original), assetStore: store)
+    let protected = try await store.register(CaptureAsset(createdAt: .distantPast, mode: .region,
+        pixelWidth: 1, pixelHeight: 1, scale: 1, fileURL: original))
+    let redacted = try await store.register(CaptureAsset(mode: .region, pixelWidth: 1, pixelHeight: 1,
+        scale: 1, fileURL: original, thumbnailURL: original, redactedFromID: protected.id))
+    let missing = try await store.register(SampleCapture(file: original).capture(mode: .display))
+    try FileManager.default.removeItem(at: #require(missing.fileURL))
+    coordinator.useRegisteredAsset(redacted)
+    let snapshot = Set(await store.allAssets().map(\.id))
+    let newer = try await store.register(SampleCapture(file: original).capture(mode: .display))
+    let deleted = try await store.remove(snapshot.union([UUID()]), keeping: [protected.id])
+    #expect(deleted == [missing.id, redacted.id])
+    await coordinator.restoreLatest(removing: deleted)
+    #expect(coordinator.latestAsset == newer)
+    let reopened = AssetStore(rootURL: root)
+    #expect(await reopened.allAssets().map(\.id) == [newer.id, protected.id])
+    #expect(await reopened.asset(for: protected.id)?.hasRedactedExport == true)
+    for file in [redacted.fileURL, redacted.thumbnailURL] {
+        let url = try #require(file)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+    #expect(try await store.remove(snapshot, keeping: [protected.id]).isEmpty)
+    let remaining = try await store.remove([newer.id, protected.id], keeping: [])
+    await coordinator.restoreLatest(removing: remaining)
+    #expect(coordinator.latestAsset == nil)
+    #expect(await AssetStore(rootURL: root).allAssets().isEmpty)
+    #expect(try Data(contentsOf: original) == Data([2]))
 }

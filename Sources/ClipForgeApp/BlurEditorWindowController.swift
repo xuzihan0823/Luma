@@ -153,6 +153,28 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// Reopening an asset from history must not replace an editor with unsaved marks.
+    func canReplace(with id: UUID) -> Bool {
+        guard let panel, let current = activeAssetID else { return true }
+        if current == id || viewModel.isExporting {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+            return false
+        }
+        guard !viewModel.document.items.isEmpty else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "放弃当前打码并打开另一张截图？"
+        alert.informativeText = "当前的遮蔽尚未加入截图历史。点「取消」可返回编辑窗口，选择「完成」保存打码结果。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "放弃并打开").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn else {
+            panel.makeKeyAndOrderFront(nil)
+            return false
+        }
+        return true
+    }
+
     func close() {
         panel?.orderOut(nil)
         finishClosing()

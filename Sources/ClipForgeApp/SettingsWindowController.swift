@@ -1010,6 +1010,9 @@ private struct RecordingSettingsTabView: View {
                         Text(sound.rawValue).tag(sound)
                     }
                 }
+                if recording.options.sound.micEnabled {
+                    RecordingMicrophonePicker(selection: $recording.options.microphoneID)
+                }
                 Picker("倒计时", selection: $recording.options.countdown) {
                     ForEach(RecordingSettings.countdownOptions, id: \.self) { seconds in
                         Text(seconds == 0 ? "关闭" : "\(seconds) 秒").tag(seconds)

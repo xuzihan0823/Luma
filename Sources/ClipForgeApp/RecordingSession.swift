@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import ClipForgeCore
+import Combine
 @preconcurrency import ScreenCaptureKit
 
 enum RecordingMode: String, CaseIterable {
@@ -109,7 +110,6 @@ enum RecordingTarget {
         config.excludesCurrentProcessAudio = true
         config.sampleRate = 48_000
         config.channelCount = 2
-        if #available(macOS 15, *) { config.captureMicrophone = options.sound.micEnabled }
         return (filter, config)
     }
 }
@@ -117,8 +117,8 @@ enum RecordingTarget {
 /// macOS 14 has no SCStream microphone output. Keep blocking device work off the UI thread.
 private actor LegacyMicrophone {
     private var session: AVCaptureSession?
-    func start(writer: RecordingWriter) throws {
-        guard let device = AVCaptureDevice.default(for: .audio) else {
+    func start(id: String, writer: RecordingWriter) throws {
+        guard let device = RecordingMicrophone.device(id) else {
             throw CaptureError.unavailable("找不到麦克风。")
         }
         let session = AVCaptureSession()
@@ -147,6 +147,7 @@ final class RecordingSession: NSObject, SCStreamDelegate {
     private let size: CGSize
     private let microphone = LegacyMicrophone()
     private var stream: SCStream?
+    private var microphoneMonitor: Task<Void, Never>?
     private let onFailure: @MainActor @Sendable (String) -> Void
 
     init(target: RecordingTarget, options: RecordingOptions, config: SCStreamConfiguration,
@@ -172,6 +173,11 @@ final class RecordingSession: NSObject, SCStreamDelegate {
         guard size == CGSize(width: config.width, height: config.height) else {
             throw CaptureError.unavailable("画面尺寸变化，已结束本次录制。")
         }
+        // Recheck device availability after selection and countdown.
+        let activeInput = try options.microphoneInput(required: prepared != nil)
+        if #available(macOS 15, *) {
+            options.configureMicrophone(on: config, available: activeInput != nil)
+        }
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(writer, type: .screen, sampleHandlerQueue: writer.queue)
         if options.sound.systemEnabled {
@@ -180,13 +186,48 @@ final class RecordingSession: NSObject, SCStreamDelegate {
         if options.sound.micEnabled {
             if #available(macOS 15, *) {
                 try stream.addStreamOutput(writer, type: .microphone, sampleHandlerQueue: writer.queue)
-            } else {
-                try await microphone.start(writer: writer)
+            } else if let activeInput {
+                try await microphone.start(id: activeInput, writer: writer)
             }
         }
         self.stream = stream
         writer.begin()
         try await stream.startCapture()
+        if options.sound.micEnabled {
+            monitorMicrophone(stream: stream, config: config, initial: activeInput)
+        }
+    }
+
+    // Reconfigure the microphone only, keeping video and system audio running.
+    // Buffer a notification during a slow update, then re-check actual device state.
+    private func monitorMicrophone(stream: SCStream, config: SCStreamConfiguration, initial: String?) {
+        let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observer = RecordingMicrophone.changes.sink { continuation.yield(()) }
+        continuation.yield(()) // Cover hot-plug events during startCapture().
+        microphoneMonitor = Task { [weak self] in
+            defer { observer.cancel() }
+            var active = initial
+            for await _ in events {
+                guard !Task.isCancelled, let self, self.stream === stream else { break }
+                let input = try? RecordingMicrophone.validate(options.microphoneID)
+                guard input != active else { continue }
+                do {
+                    if #available(macOS 15, *) {
+                        options.configureMicrophone(on: config, available: input != nil)
+                        try await stream.updateConfiguration(config)
+                    } else {
+                        await microphone.stop()
+                        if let input, !Task.isCancelled {
+                            try await microphone.start(id: input, writer: writer)
+                        }
+                    }
+                    active = input
+                } catch {
+                    // The writer reports missing samples. Retry on the next device change.
+                    active = nil
+                }
+            }
+        }
     }
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -202,10 +243,12 @@ final class RecordingSession: NSObject, SCStreamDelegate {
         let current = stream
         stream = nil
         let end = RecordingWriter.now
-        async let stopping: Void = microphone.stop()
+        microphoneMonitor?.cancel()
         // Always stop both sources, even if flushing the final samples fails.
         async let duration = writer.pause(at: end)
-        await stopping
+        await microphoneMonitor?.value
+        microphoneMonitor = nil
+        await microphone.stop()
         try await current?.stopCapture()
         return try await duration
     }

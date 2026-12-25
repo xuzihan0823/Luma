@@ -90,11 +90,20 @@ public actor AssetStore {
     }
 
     public func remove(_ id: UUID) throws {
-        guard let asset = assets[id] else { return }
+        try remove([id], keeping: [])
+    }
+
+    /// Only delete the confirmed snapshot. A capture registered during confirmation must survive.
+    @discardableResult
+    public func remove(_ ids: Set<UUID>, keeping protected: Set<UUID>) throws -> Set<UUID> {
+        guard indexReadable else { throw AssetStoreError.unreadableIndex }
+        let removed = ids.subtracting(protected).compactMap { assets[$0] }
+        guard !removed.isEmpty else { return [] }
         var updated = assets
-        updated.removeValue(forKey: id)
+        for item in removed { updated.removeValue(forKey: item.id) }
         try commit(updated)
-        cleanupFiles(for: asset)
+        for item in removed { cleanupFiles(for: item) }
+        return Set(removed.map(\.id))
     }
 
     public func allAssets() -> [CaptureAsset] {
@@ -112,15 +121,8 @@ public actor AssetStore {
     /// Commit a single index revision before retiring any files. Open pins and editors keep their assets.
     @discardableResult
     public func prune(since start: Date, before cutoff: Date, keeping protected: Set<UUID>) throws -> Set<UUID> {
-        guard indexReadable else { throw AssetStoreError.unreadableIndex }
-        let expired = assets.values.filter {
-            $0.createdAt >= start && $0.createdAt < cutoff && !protected.contains($0.id)
-        }
-        guard !expired.isEmpty else { return [] }
-        let ids = Set(expired.map(\.id))
-        try commit(assets.filter { !ids.contains($0.key) })
-        for item in expired { cleanupFiles(for: item) }
-        return ids
+        let expired = assets.values.lazy.filter { $0.createdAt >= start && $0.createdAt < cutoff }
+        return try remove(Set(expired.map(\.id)), keeping: protected)
     }
 
     private func stage(_ source: URL?, previous: URL?, suffix: String, id: UUID, created: inout [URL]) throws -> URL? {
