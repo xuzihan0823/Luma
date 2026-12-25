@@ -44,6 +44,10 @@ final class RedactionRenderer {
         }
     }
 
+    func releaseCaches() {
+        context.clearCaches()
+    }
+
     /// Creates a downsampled CGImage suitable for smooth 60fps interactive preview.
     func makePreviewBaseImage(from cgImage: CGImage, maxEdge: Int = 2048) -> CGImage {
         let width = cgImage.width
@@ -166,6 +170,7 @@ final class RedactionRenderer {
 
         func render(_ asset: CaptureAsset, document: RedactionDocument) throws -> CaptureAsset {
             try Task.checkCancellation()
+            defer { renderer.releaseCaches() }
             return try renderer.render(asset: asset, document: document)
         }
     }

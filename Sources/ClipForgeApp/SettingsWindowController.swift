@@ -650,6 +650,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         viewModel.onGuidedTranslationSaved = nil
         loweredPreview?.level = .floating
         loweredPreview = nil
+        window = nil
     }
 
     private func makeWindowIfNeeded() -> NSWindow {

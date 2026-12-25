@@ -29,11 +29,12 @@ protocol OCRRecognizing: Sendable {
 // image won't trigger a separate Vision compilation in this process.
 struct OCRModelPreparation {
     private(set) var worker: Process?
-    private var verified = false
+    private(set) var verified = false
     private var hasRecognizedText = false
     private var attempts = 0
     private var stopped = false
 
+    var workersEnabled: Bool { attempts > 0 && !stopped }
     var useStartupModel: Bool { !hasRecognizedText || !verified }
     var needsRetry: Bool { !stopped && attempts == 1 && worker == nil && !verified }
 
@@ -81,6 +82,8 @@ struct VisionOCRService: OCRRecognizing {
     private static let ocrQueue = DispatchQueue(label: "com.clipforge.ocr", qos: .userInitiated)
     private static let preparation = OSAllocatedUnfairLock(initialState: OCRModelPreparation())
     static let prepareArgument = "--prepare-ocr-models"
+    static var workersEnabled: Bool { preparation.withLock { $0.workersEnabled } }
+    static var modelsVerified: Bool { preparation.withLock { $0.verified } }
     static var isPreparingModels: Bool { preparation.withLock { $0.worker != nil } }
 
     static func scaledDimensions(width: Int, height: Int) -> (width: Int, height: Int)? {
@@ -101,8 +104,8 @@ struct VisionOCRService: OCRRecognizing {
     }
 
     // Vision serializes detector work even across different queues in the same process.
-    // Prime revision 2 first. The isolated worker never sees a screenshot or starts AppKit.
-    static func warmUp() {
+    // Prime revision 2 in the serving process before launching the separate synthetic probe.
+    static func warmUp(primeDetector: Bool = true) {
         guard let executable = Bundle.main.executableURL else { return }
         let worker = Process()
         worker.executableURL = executable
@@ -114,8 +117,8 @@ struct VisionOCRService: OCRRecognizing {
             preparation.withLock { $0.finish(finished, succeeded: success) }
         }
         guard preparation.withLock({ $0.begin(worker) }) else { return }
-        ocrQueue.async(qos: .utility) {
-            try? prepareModels(startup: true)
+        Task(priority: .userInitiated) {
+            if primeDetector { _ = try? await VisionWorker.ocr.exchange(.prime) }
             guard preparation.withLock({ $0.worker === worker }) else { return }
             do {
                 try worker.run()
@@ -127,6 +130,10 @@ struct VisionOCRService: OCRRecognizing {
     }
 
     static func stopWarmUp() {
+        Task {
+            await VisionWorker.ocr.stop()
+            await VisionWorker.redaction.stop()
+        }
         let worker = preparation.withLock { $0.stop() }
         if let worker, worker.isRunning { worker.terminate() }
     }
@@ -134,15 +141,18 @@ struct VisionOCRService: OCRRecognizing {
     // Mirror the sequence used by the app. A single short, monolingual request
     // can succeed without exercising the models used by real mixed-script lines.
     static func prepareModels(startup: Bool = false) throws {
+        if startup {
+            // Only load the fast first-capture revision here. Keep the full mixed
+            // text verification in the separate probe, off the first request path.
+            let seed = try sampleImage(width: 400, height: 100, lines: ["Luma 文字识别 2026"])
+            try VNImageRequestHandler(cgImage: seed, options: [:]).perform([makeTextRequest(startup: true)])
+            return
+        }
         let short = try sampleImage(width: 1350, height: 402, lines: [
             "Luma 文字识别测试 2026 Test sample", "Local 文字识别测试 2026 Sample",
             "Luma 本地识别 2026 Local text", "Luma 中英文混排 2026 Test sample",
             "Local 截图文字测试 2026 Sample"
         ])
-        if startup {
-            try VNImageRequestHandler(cgImage: short, options: [:]).perform([makeTextRequest(startup: true)])
-            return
-        }
         _ = try performRecognition(on: short, startup: true, checkCancellation: {})
 
         let long = try sampleImage(width: 1440, height: 580, lines: [
@@ -180,8 +190,22 @@ struct VisionOCRService: OCRRecognizing {
         return image
     }
 
+    static func readFile(_ url: URL, startup: Bool) throws -> [OCRLine] {
+        try performRecognition(on: loadPreparedImage(at: url), startup: startup, checkCancellation: {})
+    }
+
     func recognize(fileURL: URL) async throws -> [OCRLine] {
-        try await VisionTile.run(on: Self.ocrQueue) { check in
+        if Self.workersEnabled {
+            let startup = Self.preparation.withLock { $0.useStartupModel }
+            let reply = try? await VisionWorker.ocr.exchange(.recognize(fileURL, startup: startup))
+            try Task.checkCancellation()
+            if case .lines(let lines) = reply {
+                Self.recordRecognition(lines, startup: startup)
+                return lines
+            }
+            // Preserve local recognition if the helper cannot launch or exits unexpectedly.
+        }
+        return try await VisionTile.run(on: Self.ocrQueue) { check in
             let image = try Self.loadPreparedImage(at: fileURL)
             return try Self.performRecognition(on: image, checkCancellation: check)
         }
@@ -267,14 +291,18 @@ struct VisionOCRService: OCRRecognizing {
         let startup = preparation.withLock { $0.useStartupModel }
         let lines = try performRecognition(on: image, startup: startup, checkCancellation: checkCancellation)
         try checkCancellation()
+        recordRecognition(lines, startup: startup)
+        return lines
+    }
+
+    private static func recordRecognition(_ lines: [OCRLine], startup: Bool) {
         if startup {
             let retry = preparation.withLock { state in
                 if !lines.isEmpty { state.didRecognizeText() }
                 return state.needsRetry
             }
-            if retry { warmUp() }
+            if retry { warmUp(primeDetector: false) }
         }
-        return lines
     }
 
     private static func performRecognition(on image: CGImage, startup: Bool,
