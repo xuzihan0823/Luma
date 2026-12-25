@@ -9,9 +9,12 @@ import os
 enum OCRServiceError: LocalizedError, Equatable {
     case missingFile
     case unreadableImage
+    case timedOut
 
     var errorDescription: String? {
         switch self {
+        case .timedOut:
+            return "文字识别超时，请重试或缩小截图范围。"
         case .missingFile:
             return "截图文件不存在或无法读取。请重新截图。"
         case .unreadableImage:
@@ -122,6 +125,10 @@ struct VisionOCRService: OCRRecognizing {
             guard preparation.withLock({ $0.worker === worker }) else { return }
             do {
                 try worker.run()
+                // A stuck synthetic probe must not stay resident indefinitely.
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 90) {
+                    if preparation.withLock({ $0.worker === worker }), worker.isRunning { worker.terminate() }
+                }
                 if !preparation.withLock({ $0.worker === worker }), worker.isRunning { worker.terminate() }
             } catch {
                 preparation.withLock { $0.finish(worker, succeeded: false) }
@@ -170,6 +177,11 @@ struct VisionOCRService: OCRRecognizing {
                 throw OCRServiceError.unreadableImage
             }
         }
+        // Exercise the Korean recognizer in the disposable probe, never in
+        // the app or on the critical path of the startup detector.
+        if let seed = try? sampleImage(width: 620, height: 110, lines: ["오늘은 날씨가 좋습니다"]) {
+            _ = try? reread(seed, languages: ["ko-KR", "en-US"], {})
+        }
     }
 
     private static func sampleImage(width: Int, height: Int, lines: [String]) throws -> CGImage {
@@ -190,14 +202,24 @@ struct VisionOCRService: OCRRecognizing {
         return image
     }
 
-    static func readFile(_ url: URL, startup: Bool) throws -> [OCRLine] {
-        try performRecognition(on: loadPreparedImage(at: url), startup: startup, checkCancellation: {})
+    static func readFile(_ url: URL, startup: Bool, progress: @escaping () throws -> Void,
+                         provisional: @escaping ([OCRLine]) throws -> Void) throws -> [OCRLine] {
+        try performRecognition(on: loadPreparedImage(at: url), startup: startup, checkCancellation: {},
+                               progress: progress, provisional: provisional)
     }
 
     func recognize(fileURL: URL) async throws -> [OCRLine] {
         if Self.workersEnabled {
             let startup = Self.preparation.withLock { $0.useStartupModel }
-            let reply = try? await VisionWorker.ocr.exchange(.recognize(fileURL, startup: startup))
+            let reply: VisionWorker.Reply?
+            do {
+                reply = try await VisionWorker.ocr.exchange(.recognize(fileURL, startup: startup))
+            } catch OCRServiceError.timedOut {
+                // Running the same stalled model inside the app would bypass the deadline.
+                throw OCRServiceError.timedOut
+            } catch {
+                reply = nil
+            }
             try Task.checkCancellation()
             if case .lines(let lines) = reply {
                 Self.recordRecognition(lines, startup: startup)
@@ -306,10 +328,19 @@ struct VisionOCRService: OCRRecognizing {
     }
 
     private static func performRecognition(on image: CGImage, startup: Bool,
-                                           checkCancellation: () throws -> Void) throws -> [OCRLine] {
+                                           checkCancellation: () throws -> Void,
+                                           progress: (() throws -> Void)? = nil,
+                                           provisional: (([OCRLine]) throws -> Void)? = nil) throws -> [OCRLine] {
         var result = OCRLineCollector()
+        // Supplementary passes run only in a supervised process, so a cold
+        // model can never hold the first result hostage.
+        var recovery = provisional == nil ? nil : OCRLanguageRecovery()
+        var first = true
         try VisionTile.scan(image, checkCancellation: checkCancellation) { tile, crop in
-            var lines = try read(tile, crop: crop, startup: startup, checkCancellation: checkCancellation)
+            if !first { try progress?() }
+            first = false
+            var lines = try read(tile, crop: crop, startup: startup, recovery: &recovery,
+                                 checkCancellation: checkCancellation)
             // A large blank margin can make Vision miss every line. Retry just the empty
             // tile once, with overlap so text crossing the split can be recovered.
             if lines.isEmpty, max(crop.width, crop.height) >= 1024 {
@@ -317,17 +348,48 @@ struct VisionOCRService: OCRRecognizing {
                 for part in tile.strips(count: 2) {
                     try checkCancellation()
                     guard let subimage = image.cropping(to: part.rect) else { throw OCRServiceError.unreadableImage }
-                    let recovered = try read(part, crop: subimage, startup: startup, checkCancellation: checkCancellation)
+                    let recovered = try read(part, crop: subimage, startup: startup, recovery: &recovery,
+                                             checkCancellation: checkCancellation)
                     retry.append(recovered, horizontal: part.rect.width < tile.rect.width)
                 }
                 lines = retry.lines
             }
             result.append(lines, horizontal: tile.size.width > tile.rect.width)
+            if recovery != nil && OCRLanguageRecovery.needsRead(crop, tile: tile, lines: lines) {
+                recovery?.pending.append(tile)
+            }
         }
-        return result.lines
+        guard let recovery, !recovery.pending.isEmpty || !recovery.tails.isEmpty else { return result.lines }
+        try provisional?(result.lines)
+        var lines = result.lines
+        for tail in recovery.tails {
+            guard let crop = image.cropping(to: tail.pixels) else { continue }
+            let words = try reread(crop, languages: ["ko-KR", "en-US"], {})
+            if words.count == 1, let word = words.first?.topCandidates(1).first {
+                tail.apply(word, to: &lines)
+            }
+        }
+        for tile in recovery.pending {
+            try autoreleasepool {
+                guard let crop = image.cropping(to: tile.rect) else { return }
+                for script in [OCRLanguageRecovery.Script.korean, .japanese] {
+                    let languages = [script == .korean ? "ko-KR" : "ja-JP", "en-US"]
+                    let observations = try reread(crop, languages: languages, {})
+                    let candidates = observations.compactMap { item -> OCRLine? in
+                        guard let best = item.topCandidates(1).first else { return nil }
+                        return OCRLine(text: best.string, normalizedBounds: tile.globalBounds(item.boundingBox),
+                                       confidence: best.confidence)
+                    }
+                    OCRLanguageRecovery.merge(candidates, script: script, into: &lines)
+                    if !OCRLanguageRecovery.needsRead(crop, tile: tile, lines: lines) { break }
+                }
+            }
+        }
+        return lines
     }
 
     private static func read(_ tile: VisionTile, crop: CGImage, startup: Bool,
+                             recovery: inout OCRLanguageRecovery?,
                              checkCancellation: () throws -> Void) throws -> [OCRLine] {
         let request = makeTextRequest(startup: startup)
         try VNImageRequestHandler(cgImage: crop, options: [:]).perform([request])
@@ -362,6 +424,7 @@ struct VisionOCRService: OCRRecognizing {
             }
             // Vision ranges apply only to the unchanged first reading.
             if !code && text == candidate.string {
+                recovery?.inspect(candidate, box: box, tile: tile)
                 text = OCRSpacing.restore(candidate, bounds: box, in: crop)
             }
             lines.append(OCRLine(text: text, normalizedBounds: tile.globalBounds(box),

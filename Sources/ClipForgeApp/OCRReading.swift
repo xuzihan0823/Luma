@@ -46,10 +46,20 @@ enum OCRReading {
     static func preferFastLatin(_ text: String, alternative: String) -> Bool {
         guard text.allSatisfy(\.isASCII), alternative.allSatisfy(\.isASCII),
               !text.contains("@"), !text.contains("://"),
-              text.utf8.count == alternative.utf8.count,
               text.split(whereSeparator: \.isWhitespace).count >= 3 else { return false }
+        // A joined pair of English words is common in the startup model.
+        // Permit one new space only when all existing boundaries still match.
+        var other = alternative
+        if other.utf8.count == text.utf8.count + 1 {
+            guard !text.contains(where: \.isNumber),
+                  let gap = zip(text.indices, other.indices).first(where: { text[$0.0] != other[$0.1] })?.1,
+                  other[gap] == " ", gap != other.startIndex, other.index(after: gap) != other.endIndex,
+                  other[other.index(before: gap)].isLetter, other[other.index(after: gap)].isLetter else { return false }
+            other.remove(at: gap)
+        }
+        guard text.utf8.count == other.utf8.count else { return false }
         var changes = 0
-        for (a, b) in zip(text, alternative) where a != b {
+        for (a, b) in zip(text, other) where a != b {
             guard a.isLetter, b.isLetter else { return false }
             changes += 1
         }
