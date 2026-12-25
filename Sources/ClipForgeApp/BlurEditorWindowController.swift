@@ -142,7 +142,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
         viewModel.isDetecting = true
         detectionTask = Task { @MainActor [weak self] in
             do {
-                let result = try await SmartRedactionDetector().detect(image: capturedCG)
+                let result = try await SmartRedactionDetector().detect(image: capturedCG, fileURL: url)
                 guard !Task.isCancelled, let self else { return }
                 self.viewModel.applyDetectionResult(result)
             } catch {
@@ -167,6 +167,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
         detectionTask?.cancel()
         copyFeedbackTask?.cancel()
         exportTask?.cancel()
+        if panel != nil { RedactionRenderer.shared.releaseCaches() }
         let notify = onClose
         onClose = nil
         notify?(self)

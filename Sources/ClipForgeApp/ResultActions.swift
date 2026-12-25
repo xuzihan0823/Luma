@@ -35,13 +35,40 @@ final class ResultActions {
     private let confirmEarlierVersion: @MainActor (CaptureAsset, String) -> Bool
     private let imagePasteboard: NSPasteboard
     private let ocrService: any OCRRecognizing
-    let ocrResultPanel: OCRResultPanelController
-    let translationResultPanel: TranslationResultPanelController
+    private let makeOCRPanel: () -> OCRResultPanelController
+    private let makeTranslationPanel: () -> TranslationResultPanelController
+    private var openOCRPanel: OCRResultPanelController?
+    private var openTranslationPanel: TranslationResultPanelController?
+
+    var ocrResultPanel: OCRResultPanelController {
+        if let openOCRPanel { return openOCRPanel }
+        let panel = makeOCRPanel()
+        panel.setOnClose { [weak self, weak panel] in
+            guard let self, openOCRPanel === panel else { return }
+            cancelPendingOCR()
+            openOCRPanel = nil
+        }
+        openOCRPanel = panel
+        return panel
+    }
+
+    var translationResultPanel: TranslationResultPanelController {
+        if let openTranslationPanel { return openTranslationPanel }
+        let panel = makeTranslationPanel()
+        panel.setOnClose { [weak self, weak panel] in
+            guard let self, openTranslationPanel === panel else { return }
+            cancelPendingTranslationPreparation()
+            openTranslationPanel = nil
+        }
+        openTranslationPanel = panel
+        return panel
+    }
+
     private(set) var ocrTask: Task<Void, Never>?
     private var ocrRequestID = UUID()
     private var ocrAssetID: UUID?
     var activeTextAssets: Set<UUID> {
-        Set([ocrAssetID, inFlightTranslationAssetID, translationResultPanel.imageSource?.id].compactMap { $0 })
+        Set([ocrAssetID, inFlightTranslationAssetID, openTranslationPanel?.imageSource?.id].compactMap { $0 })
     }
     private(set) var translationPreparationTask: Task<Void, Never>?
     private var translationPreparationRequestID = UUID()
@@ -58,13 +85,9 @@ final class ResultActions {
         self.imagePasteboard = imagePasteboard
         self.confirmEarlierVersion = confirmEarlierVersion
         self.ocrService = ocrService
-        self.ocrResultPanel = ocrResultPanel ?? OCRResultPanelController()
-        self.translationResultPanel = translationResultPanel ?? TranslationResultPanelController(onOpenSettings: onOpenTranslationSettings)
-        self.ocrResultPanel.setOnClose { [weak self] in
-            self?.cancelPendingOCR()
-        }
-        self.translationResultPanel.setOnClose { [weak self] in
-            self?.cancelPendingTranslationPreparation()
+        makeOCRPanel = { ocrResultPanel ?? OCRResultPanelController() }
+        makeTranslationPanel = {
+            translationResultPanel ?? TranslationResultPanelController(onOpenSettings: onOpenTranslationSettings)
         }
     }
 
@@ -93,7 +116,7 @@ final class ResultActions {
     }
 
     func refreshTranslationSettings() {
-        translationResultPanel.refreshTranslationSettings(resetTargetLanguage: true)
+        openTranslationPanel?.refreshTranslationSettings(resetTargetLanguage: true)
     }
 
     @discardableResult

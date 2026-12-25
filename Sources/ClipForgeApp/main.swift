@@ -6,6 +6,13 @@ import ClipForgeCore
 @MainActor
 final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func main() {
+        if CommandLine.arguments.dropFirst().elementsEqual([VisionWorker.argument]) {
+            DispatchQueue.global(qos: .userInitiated).async {
+                VisionWorker.serve()
+                exit(EXIT_SUCCESS)
+            }
+            dispatchMain()
+        }
         if CommandLine.arguments.dropFirst().elementsEqual([VisionOCRService.prepareArgument]) {
             do { try VisionOCRService.prepareModels() } catch { exit(EXIT_FAILURE) }
             return
@@ -73,6 +80,10 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         resultActions: resultActions,
         onBlur: { [weak self] asset in self?.openBlurEditor(for: asset) }
     )
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        VisionOCRService.warmUp()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         FeatureGuide.automaticDefaults = .standard
@@ -154,8 +165,6 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         Task {
             await ScreenCaptureProvider.warmUpDisplayFilterCache()
         }
-
-        VisionOCRService.warmUp()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -266,6 +275,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
 
     private func performCapture(_ command: CaptureCommand) async {
         guard !recording.busy else { recording.show(); return }
+        Task { await VisionWorker.ocr.prepareForCapture() }
         recording.dismissSetup()
         FeatureGuide.current?.dismiss()
         let guided = guideStep == .shortcuts && command == .region

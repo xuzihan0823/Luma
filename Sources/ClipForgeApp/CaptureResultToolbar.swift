@@ -46,6 +46,7 @@ final class CaptureResultToolbarController: NSObject {
     private let viewModel = CaptureResultPreviewViewModel()
     private let loader = ResultPreviewLoader()
     private var loadTask: Task<Void, Never>?
+    private var releaseTask: Task<Void, Never>?
     var previewImage: NSImage? { viewModel.previewImage }
     private var panel: NSPanel?
     var toolbarAnchor: NSView? { viewModel.toolbarAnchor ?? panel?.contentView }
@@ -74,6 +75,8 @@ final class CaptureResultToolbarController: NSObject {
             resultActions.showError(title: "无法显示截图", message: "截图不存在或无法读取。")
             return
         }
+        releaseTask?.cancel()
+        releaseTask = nil
         self.asset = asset
         viewModel.modeTitle = asset.previewTitle
         viewModel.dimensionText = "\(asset.pixelWidth) × \(asset.pixelHeight)"
@@ -169,6 +172,12 @@ final class CaptureResultToolbarController: NSObject {
         viewModel.isLoading = false
         viewModel.previewImage = nil
         asset = nil
+        releaseTask?.cancel()
+        releaseTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled, let self, asset == nil else { return }
+            panel = nil
+        }
     }
 
     // MARK: - Panel Construction & Layout

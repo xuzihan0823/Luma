@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-public struct OCRLine: Sendable, Equatable {
+public struct OCRLine: Sendable, Equatable, Codable {
     public let text: String
     public let normalizedBounds: CGRect
     public let confidence: Float
