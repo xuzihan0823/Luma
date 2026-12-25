@@ -41,7 +41,17 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var blurEditor: BlurEditorWindowController?
     private var pendingLongCaptureAction: LongCaptureCompletionAction = .preview
     private lazy var historyPanel = CaptureHistoryPanelController(
-        store: assetStore, copy: resultActions.copyImage, save: resultActions.saveImage
+        store: assetStore, copy: resultActions.copyImage, save: resultActions.saveImage,
+        onAction: { [weak self] asset, action in
+            guard let self else { return }
+            switch action {
+            case .ocr: self.resultActions.recognizeText(asset: asset)
+            case .translate: self.resultActions.translateImage(asset: asset)
+            case .pin: self.pinWindowManager.show(asset: asset)
+            case .blur: self.openBlurEditor(for: asset)
+            }
+        },
+        onDelete: { [weak self] ids in try await self?.deleteHistory(ids) ?? [] }
     )
     private var historyTask: Task<Void, Never>?
     private var screenParametersObserver: NSObjectProtocol?
@@ -62,9 +72,16 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     }
     private let hotKeyManager = GlobalHotKeyManager()
     private let shortcutWarning = NSMenuItem(title: "", action: #selector(openHotKeys), keyEquivalent: "")
+    private let accessReminder = ScreenAccessReminder()
+    private let permissionWarning = NSMenuItem(
+        title: "屏幕录制权限未开启，点此设置…", action: #selector(openPermissionGuide), keyEquivalent: ""
+    )
     private lazy var permissionGuide = PermissionGuideController(
         hotKeyPreferencesProvider: { [weak self] in
             self?.hotKeyManager.preferences ?? .defaults
+        },
+        onAccessChecked: { [weak self] authorized in
+            self?.observeScreenAccess(authorized, guideVisible: true)
         }
     )
     private lazy var settingsWindow = SettingsWindowController(
@@ -142,11 +159,16 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             }
         }
 
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(recheckScreenAccess),
+                              name: NSWorkspace.didWakeNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(leftSystemSettings(_:)),
+                              name: NSWorkspace.didDeactivateApplicationNotification, object: nil)
         let authorized = CGPreflightScreenCaptureAccess()
+        observeScreenAccess(authorized)
         if firstRun.shouldStart(existingInstall: existingInstall, authorized: authorized) {
             startGuide()
-        } else if !authorized,
-           !UserDefaults.standard.bool(forKey: PermissionGuideController.didShowUserDefaultsKey) {
+        } else if accessReminder.shouldPresentOnLaunch(authorized: authorized, progress: firstRun.status) {
             permissionGuide.show()
         }
 
@@ -174,6 +196,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             NotificationCenter.default.removeObserver(screenParametersObserver)
             self.screenParametersObserver = nil
         }
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         historyTask?.cancel()
         hotKeyManager.stop()
     }
@@ -181,6 +204,9 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     func makeMenu() -> NSMenu {
         let menu = NSMenu()
         menu.delegate = self
+        permissionWarning.isHidden = true
+        permissionWarning.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
+        menu.addItem(permissionWarning)
         menu.addItem(NSMenuItem(title: "区域截图", action: #selector(captureRegion), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "全屏截图", action: #selector(captureDisplay), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "窗口截图", action: #selector(captureWindow), keyEquivalent: ""))
@@ -204,7 +230,44 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         return menu
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        recheckScreenAccess()
+    }
+
+    @objc private func leftSystemSettings(_ notification: Notification) {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.bundleIdentifier == SystemSettingsWindowTracker.bundleIdentifier else { return }
+        recheckScreenAccess()
+    }
+
+    @objc private func recheckScreenAccess() {
+        guard statusItem != nil else { return }
+        observeScreenAccess(CGPreflightScreenCaptureAccess())
+    }
+
+    private func observeScreenAccess(_ authorized: Bool, guideVisible: Bool = false) {
+        accessReminder.record(authorized: authorized, guideVisible: guideVisible)
+        updatePermissionIndicator(authorized: authorized)
+    }
+
+    func updatePermissionIndicator(authorized: Bool) {
+        guard permissionWarning.isHidden != authorized else { return }
+        permissionWarning.isHidden = authorized
+        // Leave the recording marker in the button title untouched.
+        guard let button = statusItem?.button else { return }
+        let label = authorized ? "Luma" : "Luma · 屏幕录制权限未开启"
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+        button.image = authorized ? makeStatusItemImage()
+            : NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: label)
+    }
+
+    @objc private func openPermissionGuide() {
+        permissionGuide.show()
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
+        recheckScreenAccess()
         FeatureGuide.current?.dismiss()
         if guideStep == .menu { exitGuide() }
         for item in menu.items {
@@ -325,14 +388,26 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         await refreshHistory()
     }
 
+    // A manual deletion explicitly targets the history selection. All other uses stay protected.
+    private var assetsInUse: Set<UUID> {
+        var active = pinWindowManager.activeAssetIDs.union(resultActions.activeTextAssets)
+        if let id = blurEditor?.activeAssetID { active.insert(id) }
+        if let id = resultToolbar.activeAssetID { active.insert(id) }
+        return active
+    }
+
+    private func deleteHistory(_ ids: Set<UUID>) async throws -> Set<UUID> {
+        let removed = try await assetStore.remove(ids, keeping: assetsInUse)
+        resultActions.forgetRemovedSources(removed)
+        await coordinator.restoreLatest(removing: removed)
+        return removed
+    }
+
     private func refreshHistory(cleanup: Bool = false) async {
         var removed = Set<UUID>()
         let retentionDays = historyRetention.days
         if cleanup && retentionDays > 0 {
-            var active = pinWindowManager.activeAssetIDs.union(resultActions.activeTextAssets)
-            if let id = blurEditor?.activeAssetID { active.insert(id) }
-            if let id = resultToolbar.activeAssetID { active.insert(id) }
-            if let id = historyPanel.activeAssetID { active.insert(id) }
+            let active = assetsInUse.union(historyPanel.activeAssetIDs)
             let start = UserDefaults.standard.object(forKey: Self.retentionStartKey) as? Date ?? .now
             let cutoff = Date().addingTimeInterval(-Double(retentionDays) * 86400)
             do {
@@ -351,6 +426,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     }
 
     private func openBlurEditor(for asset: CaptureAsset) {
+        guard blurEditor?.canReplace(with: asset.id) != false else { return }
         blurEditor?.close()
         let originalAssetID = asset.id
         let editor = BlurEditorWindowController(

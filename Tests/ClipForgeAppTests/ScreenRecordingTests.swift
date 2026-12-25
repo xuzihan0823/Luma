@@ -135,7 +135,11 @@ extension ScreenRecordingTests {
     @MainActor func recordOnlyTestWindow() async throws {
         _ = NSApplication.shared
         try #require(CGPreflightScreenCaptureAccess())
-        let model = RecordingCoordinator(permission: {}, report: { _ in }, activity: { _ in })
+        let suite = "Luma.RecordingTest.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = RecordingCoordinator(settings: RecordingSettings(defaults: defaults),
+            permission: {}, report: { _ in }, activity: { _ in })
         let panel = GlassPanelWindow(title: "录制测试", initialSize: RecordingSetup.size,
                                      rootView: RecordingSetup(model: model))
         model.options.sound = .mixed
@@ -238,7 +242,11 @@ extension ScreenRecordingTests {
         _ = NSApplication.shared
         try #require(CGPreflightScreenCaptureAccess())
         var active = [Bool]()
-        let model = RecordingCoordinator(permission: { Issue.record("permission") },
+        let suite = "Luma.RecordingTest.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = RecordingCoordinator(settings: RecordingSettings(defaults: defaults),
+            permission: { Issue.record("permission") },
             report: { Issue.record("\($0)") }, activity: { active.append($0) })
         model.mode = .display
         model.options.countdown = 10

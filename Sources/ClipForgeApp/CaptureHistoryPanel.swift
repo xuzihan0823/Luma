@@ -4,6 +4,39 @@ import ImageIO
 import SwiftUI
 
 typealias HistoryAction = @MainActor (CaptureAsset) -> Bool
+typealias HistoryReuseHandler = @MainActor (CaptureAsset, HistoryReuseAction) -> Void
+typealias HistoryDeleteHandler = @MainActor (Set<UUID>) async throws -> Set<UUID>
+
+enum HistoryReuseAction: CaseIterable {
+    case ocr, translate, pin, blur
+
+    var title: String {
+        switch self {
+        case .ocr: "提取文字"
+        case .translate: "翻译"
+        case .pin: "贴图"
+        case .blur: "打码"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .ocr: "text.viewfinder"
+        case .translate: "globe"
+        case .pin: "pin"
+        case .blur: "eraser"
+        }
+    }
+
+    var shortcut: KeyEquivalent {
+        switch self {
+        case .ocr: "o"
+        case .translate: "t"
+        case .pin: "p"
+        case .blur: "b"
+        }
+    }
+}
 
 @MainActor
 final class CaptureHistoryPanelController: NSObject, NSWindowDelegate {
@@ -13,17 +46,22 @@ final class CaptureHistoryPanelController: NSObject, NSWindowDelegate {
     private var refreshTask: Task<Void, Never>?
 
     var activeAssetID: UUID? { model.selectedAsset?.id }
+    var activeAssetIDs: Set<UUID> { model.selectedIDs }
 
-    init(store: AssetStore, copy: @escaping HistoryAction, save: @escaping HistoryAction) {
+    init(
+        store: AssetStore, copy: @escaping HistoryAction, save: @escaping HistoryAction,
+        onAction: @escaping HistoryReuseHandler = { _, _ in },
+        onDelete: @escaping HistoryDeleteHandler = { _ in [] }
+    ) {
         self.store = store
-        self.model = CaptureHistoryModel(copy: copy, save: save)
+        self.model = CaptureHistoryModel(copy: copy, save: save, onAction: onAction, onDelete: onDelete)
     }
 
     func show() {
         if window == nil {
             let window = GlassPanelWindow(
                 title: "截图历史", initialSize: CGSize(width: 860, height: 560), resizable: true,
-                rootView: CaptureHistoryView(model: model)
+                rootView: CaptureHistoryView(model: model, store: store)
             )
             window.delegate = self
             window.contentMinSize = NSSize(width: 680, height: 400)
@@ -59,39 +97,112 @@ final class CaptureHistoryModel: ObservableObject {
     let guide = FeatureGuide(.history)
     @Published private(set) var assets: [CaptureAsset] = []
     @Published private(set) var isLoading = true
-    @Published var selectedID: UUID? {
-        didSet { if oldValue != selectedID { feedback = nil } }
+    @Published var selectedIDs: Set<UUID> = [] {
+        didSet { if oldValue != selectedIDs { feedback = nil } }
     }
+    @Published private(set) var hasOnlyMissingAssets = false
+    @Published private(set) var isDeleting = false
+    @Published var notice: String?
     @Published private(set) var feedback: String?
     private var feedbackTask: Task<Void, Never>?
+    private var session = UUID()
     private let copy: HistoryAction
     private let save: HistoryAction
+    private let onAction: HistoryReuseHandler
+    private let onDelete: HistoryDeleteHandler
 
-    init(copy: @escaping HistoryAction, save: @escaping HistoryAction) {
+    init(
+        copy: @escaping HistoryAction, save: @escaping HistoryAction,
+        onAction: @escaping HistoryReuseHandler = { _, _ in },
+        onDelete: @escaping HistoryDeleteHandler = { _ in [] }
+    ) {
         self.copy = copy
         self.save = save
+        self.onAction = onAction
+        self.onDelete = onDelete
     }
 
-    var selectedAsset: CaptureAsset? { assets.first { $0.id == selectedID } }
+    var selectedID: UUID? {
+        get { selectedIDs.count == 1 ? selectedIDs.first : nil }
+        set { selectedIDs = newValue.map { [$0] } ?? [] }
+    }
+
+    var selectedAsset: CaptureAsset? {
+        guard let selectedID else { return nil }
+        return assets.first { $0.id == selectedID }
+    }
 
     func reload(from store: AssetStore) async {
+        let current = session
         let items = await store.recentAssets(limit: .max)
-        guard !Task.isCancelled else { return }
+        let missingOnly = items.isEmpty ? await !store.allAssets().isEmpty : false
+        guard current == session, !Task.isCancelled else { return }
         let initiallyEmpty = assets.isEmpty
         assets = items
+        hasOnlyMissingAssets = missingOnly
         if initiallyEmpty {
             selectedID = items.first?.id
-        } else if selectedAsset == nil {
-            selectedID = nil
+        } else {
+            selectedIDs.formIntersection(items.map(\.id))
         }
         isLoading = false
     }
 
     func reset() {
+        session = UUID()
         feedbackTask?.cancel()
         assets = []
-        selectedID = nil
+        selectedIDs = []
+        hasOnlyMissingAssets = false
         isLoading = true
+        isDeleting = false
+        notice = nil
+    }
+
+    func reuseSelection(_ action: HistoryReuseAction) {
+        guard !isDeleting, let asset = selectedAsset else { return }
+        onAction(asset, action)
+    }
+
+    func delete(
+        all: Bool, from store: AssetStore,
+        confirm: @MainActor (Int, Bool) -> Bool = CaptureHistoryModel.confirmDeletion
+    ) async {
+        guard !isLoading, !isDeleting else { return }
+        let current = session
+        isDeleting = true
+        defer { if current == session { isDeleting = false } }
+
+        // Freeze the exact scope before asking. A later capture must survive even a "clear all".
+        let ids = all ? Set(await store.allAssets().map(\.id)) : selectedIDs.intersection(assets.map(\.id))
+        guard current == session, !Task.isCancelled, !ids.isEmpty else { return }
+        guard confirm(ids.count, all), current == session, !Task.isCancelled else { return }
+        do {
+            let removed = try await onDelete(ids)
+            guard current == session, !Task.isCancelled else { return }
+            await reload(from: store)
+            guard current == session, !Task.isCancelled else { return }
+            let skipped = ids.subtracting(removed).count
+            if skipped > 0 {
+                notice = "已跳过 \(skipped) 条正在使用或已失效的记录。请先关闭相关窗口，再重试。"
+            }
+        } catch {
+            guard current == session, !Task.isCancelled else { return }
+            notice = "删除失败。\(error.localizedDescription)"
+        }
+    }
+
+    private static func confirmDeletion(count: Int, all: Bool) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = all ? "清空全部 \(count) 条截图历史？" : "删除所选的 \(count) 条截图历史？"
+        alert.informativeText = """
+        将永久删除这些记录及其历史图片，可能包括打码前原图和旧版截图。此操作无法撤销。
+        正在其他窗口使用的截图会跳过。另存的副本不受影响。
+        """
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: all ? "清空历史" : "删除").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func copySelection() { perform(copy, success: "已复制") }
@@ -100,7 +211,7 @@ final class CaptureHistoryModel: ObservableObject {
     private func perform(_ action: HistoryAction, success: String) {
         feedbackTask?.cancel()
         feedback = nil
-        guard let asset = selectedAsset, action(asset), selectedID == asset.id else { return }
+        guard !isDeleting, let asset = selectedAsset, action(asset), selectedID == asset.id else { return }
         feedback = success
         feedbackTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
@@ -112,6 +223,7 @@ final class CaptureHistoryModel: ObservableObject {
 
 private struct CaptureHistoryView: View {
     @ObservedObject var model: CaptureHistoryModel
+    let store: AssetStore
     @FocusState private var listFocused: Bool
 
     var body: some View {
@@ -119,10 +231,16 @@ private struct CaptureHistoryView: View {
             if model.isLoading {
                 ProgressView("正在读取截图…")
             } else if model.assets.isEmpty {
-                ContentUnavailableView("暂无截图", systemImage: "photo.on.rectangle.angled",
-                                       description: Text("新截图会显示在这里。"))
-                    .guideTarget(.empty, in: model.guide)
-                    .overlay(alignment: .topTrailing) { FeatureGuideButton(guide: model.guide).padding() }
+                ContentUnavailableView {
+                    Label("暂无截图", systemImage: "photo.on.rectangle.angled")
+                } description: {
+                    Text(model.hasOnlyMissingAssets ? "历史图片已丢失或无法读取。" : "新截图会显示在这里。")
+                } actions: {
+                    if model.hasOnlyMissingAssets { clearButton }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .guideTarget(.empty, in: model.guide)
+                .overlay(alignment: .topTrailing) { FeatureGuideButton(guide: model.guide).padding() }
             } else {
                 HStack(spacing: 0) {
                     sidebar
@@ -130,13 +248,40 @@ private struct CaptureHistoryView: View {
                     if let asset = model.selectedAsset {
                         detail(asset)
                     } else {
-                        ContentUnavailableView("选择一张截图", systemImage: "photo")
+                        let count = model.selectedIDs.count
+                        ContentUnavailableView {
+                            if count > 1 {
+                                Label("已选择 \(count) 张截图", systemImage: "photo.stack")
+                            } else {
+                                Label("选择一张截图", systemImage: "photo")
+                            }
+                        } description: {
+                            Text("按住 ⌘ 点按可增减选择，按住 ⇧ 点按可连续选择。")
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(.container, edges: .top)
+        .disabled(model.isDeleting)
+        .alert("截图历史", isPresented: Binding(
+            get: { model.notice != nil }, set: { if !$0 { model.notice = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(model.notice ?? "")
+        }
+    }
+
+    private var clearButton: some View {
+        Button("清空历史…") { Task { await model.delete(all: true, from: store) } }
+            .modifier(SettingsGlassButtonModifier(prominent: false))
+    }
+
+    private func deleteSelection() {
+        Task { await model.delete(all: false, from: store) }
     }
 
     private var sidebar: some View {
@@ -150,7 +295,7 @@ private struct CaptureHistoryView: View {
             .padding(.leading, 86)
             .padding(.trailing, 16)
             .frame(height: 54)
-            List(selection: $model.selectedID) {
+            List(selection: $model.selectedIDs) {
                 ForEach(model.assets, id: \.id) { asset in
                     HStack(spacing: 10) {
                         HistoryImage(asset: asset, thumbnail: true)
@@ -173,6 +318,17 @@ private struct CaptureHistoryView: View {
             .scrollContentBackground(.hidden)
             .focused($listFocused)
             .onAppear { listFocused = true }
+            .onDeleteCommand(perform: deleteSelection)
+            HStack {
+                Button("删除所选…", systemImage: "trash", action: deleteSelection)
+                    .modifier(SettingsGlassButtonModifier(prominent: false))
+                    .keyboardShortcut(.delete, modifiers: .command)
+                    .disabled(model.selectedIDs.isEmpty)
+                Spacer()
+                clearButton
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 64)
         }
         .frame(width: 248)
     }
@@ -192,13 +348,21 @@ private struct CaptureHistoryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(12)
                 .background(.black.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
-                .padding(.horizontal)
-            HStack(spacing: 12) {
-                if let feedback = model.feedback {
-                    Label(feedback, systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.secondary)
+                .overlay(alignment: .bottom) {
+                    if let feedback = model.feedback {
+                        Label(feedback, systemImage: "checkmark.circle.fill")
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(.regularMaterial, in: Capsule())
+                            .padding(.bottom, 12)
+                    }
                 }
-                Spacer()
+                .padding(.horizontal)
+            HStack(spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    reuseButtons.labelStyle(.titleAndIcon)
+                    reuseButtons.labelStyle(.iconOnly)
+                }
+                Spacer(minLength: 0)
                 Button("另存为…", systemImage: "square.and.arrow.down", action: model.saveSelection)
                     .keyboardShortcut("s")
                     .modifier(SettingsGlassButtonModifier(prominent: false))
@@ -206,9 +370,21 @@ private struct CaptureHistoryView: View {
                     .keyboardShortcut("c")
                     .modifier(SettingsGlassButtonModifier(prominent: true))
             }
-            .controlSize(.large)
             .guideTarget(.actions, in: model.guide)
-            .padding()
+            .padding(.horizontal, 14)
+            .frame(height: 64)
+        }
+    }
+
+    private var reuseButtons: some View {
+        HStack(spacing: 6) {
+            ForEach(HistoryReuseAction.allCases, id: \.self) { action in
+                Button(action.title, systemImage: action.symbol) { model.reuseSelection(action) }
+                    .modifier(SettingsGlassButtonModifier(prominent: false))
+                    .keyboardShortcut(action.shortcut)
+                    .help(action.title)
+                    .accessibilityLabel(action.title)
+            }
         }
     }
 }

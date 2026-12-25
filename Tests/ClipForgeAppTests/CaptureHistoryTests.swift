@@ -139,7 +139,9 @@ func captureHistoryPreview() async throws {
     try await fixture.store.markRedactionSource(original.id)
     #expect(!actions.copyImage(asset: original))
     #expect(!actions.saveImage(asset: original))
-    #expect(prompts == ["复制", "保存"])
+    actions.translateImage(asset: original)
+    #expect(prompts == ["复制", "保存", "翻译"])
+    #expect(actions.translationPreparationTask == nil && actions.activeTextAssets.isEmpty)
 
     let restored = AssetStore(rootURL: fixture.directory)
     let history = await restored.allAssets()
@@ -148,7 +150,9 @@ func captureHistoryPreview() async throws {
     #expect(source.id == original.id && source.redactionLabel == "打码前原图")
     let afterRestart = ResultActions(confirmEarlierVersion: { _, action in prompts.append(action); return false })
     #expect(!afterRestart.copyImage(asset: source))
-    #expect(prompts.count == 3)
+    afterRestart.translateImage(asset: source)
+    #expect(prompts == ["复制", "保存", "翻译", "复制", "翻译"])
+    #expect(afterRestart.translationPreparationTask == nil && afterRestart.activeTextAssets.isEmpty)
 }
 
 @Test("A committed redaction labels both versions atomically and survives another edit")
@@ -300,4 +304,106 @@ func captureHistoryPreview() async throws {
         try await Task.sleep(for: .milliseconds(10))
     }
     #expect(!overlay.hasImage)
+}
+
+@Test("History can only reuse a single selection and preserves multiple selected IDs across refreshes")
+@MainActor func captureHistoryReuse() async throws {
+    let fixture = try HistoryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let first = try await fixture.add(1)
+    let second = try await fixture.add(2)
+    var actions: [HistoryReuseAction] = []
+    let model = CaptureHistoryModel(copy: { _ in Issue.record("Unexpected copy"); return false },
+                                    save: { _ in Issue.record("Unexpected save"); return false }) { asset, action in
+        #expect(asset == first)
+        actions.append(action)
+    }
+    await model.reload(from: fixture.store)
+    model.selectedIDs = [first.id, second.id]
+    _ = try await fixture.add(3)
+    await model.reload(from: fixture.store)
+    #expect(model.selectedIDs == [first.id, second.id])
+    #expect(model.selectedAsset == nil)
+    model.copySelection()
+    model.saveSelection()
+    model.reuseSelection(.translate)
+    #expect(actions.isEmpty)
+    model.selectedIDs.remove(second.id)
+    for action in HistoryReuseAction.allCases { model.reuseSelection(action) }
+    #expect(actions == [.ocr, .translate, .pin, .blur])
+}
+
+@Test("Deleting from history confirms the exact selection, skips protected items and never selects a replacement")
+@MainActor func captureHistoryDeleteSelection() async throws {
+    let fixture = try HistoryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let first = try await fixture.add(1)
+    let protected = try await fixture.add(2)
+    let last = try await fixture.add(3)
+    var requests: [Set<UUID>] = []
+    let model = CaptureHistoryModel(copy: { _ in false }, save: { _ in false }, onDelete: { ids in
+        requests.append(ids)
+        return try await fixture.store.remove(ids, keeping: [protected.id])
+    })
+    await model.reload(from: fixture.store)
+    model.selectedIDs = [first.id, protected.id]
+    await model.delete(all: false, from: fixture.store) { count, all in
+        #expect(count == 2 && !all)
+        return false
+    }
+    #expect(requests.isEmpty && !model.isDeleting)
+    await model.delete(all: false, from: fixture.store) { _, _ in true }
+    #expect(requests == [[first.id, protected.id]])
+    #expect(model.selectedIDs == [protected.id])
+    #expect(model.notice?.contains("已跳过 1 条") == true)
+    model.notice = nil
+    model.selectedID = last.id
+    await model.delete(all: false, from: fixture.store) { count, all in
+        #expect(count == 1 && !all)
+        return true
+    }
+    #expect(requests.last == [last.id])
+    #expect(model.assets == [protected])
+    #expect(model.selectedIDs.isEmpty && model.notice == nil)
+}
+
+@Test("Clearing history includes missing files but never deletes captures made after the confirmation snapshot")
+@MainActor func captureHistoryClearSnapshot() async throws {
+    let fixture = try HistoryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let missing = try await fixture.add(1)
+    try FileManager.default.removeItem(at: #require(missing.fileURL))
+    var later: CaptureAsset?
+    let model = CaptureHistoryModel(copy: { _ in false }, save: { _ in false }, onDelete: { ids in
+        later = try await fixture.add(2)
+        #expect(ids == [missing.id])
+        return try await fixture.store.remove(ids, keeping: [])
+    })
+    await model.reload(from: fixture.store)
+    #expect(model.assets.isEmpty && model.hasOnlyMissingAssets)
+    await model.delete(all: true, from: fixture.store) { count, all in
+        #expect(count == 1 && all)
+        return true
+    }
+    let recent = try #require(later)
+    #expect(model.assets == [recent] && !model.hasOnlyMissingAssets)
+}
+
+@Test("A failed deletion preserves history and cannot report errors in a reopened panel")
+@MainActor func captureHistoryDeleteFailure() async throws {
+    let fixture = try HistoryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let asset = try await fixture.add(1)
+    var closePanel: (() -> Void)?
+    let model = CaptureHistoryModel(copy: { _ in false }, save: { _ in false }, onDelete: { _ in
+        closePanel?()
+        throw CocoaError(.fileWriteNoPermission)
+    })
+    await model.reload(from: fixture.store)
+    await model.delete(all: false, from: fixture.store) { _, _ in true }
+    #expect(model.assets == [asset] && model.selectedAsset == asset)
+    #expect(model.notice?.contains("删除失败") == true && !model.isDeleting)
+    closePanel = { [weak model] in model?.reset() }
+    await model.delete(all: true, from: fixture.store) { _, _ in true }
+    #expect(model.isLoading && model.assets.isEmpty && model.notice == nil)
 }

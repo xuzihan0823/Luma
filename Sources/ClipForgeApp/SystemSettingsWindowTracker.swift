@@ -3,7 +3,7 @@ import CoreGraphics
 
 @MainActor
 enum SystemSettingsWindowTracker {
-    private static let bundleIdentifier = "com.apple.systempreferences"
+    static let bundleIdentifier = "com.apple.systempreferences"
 
     static var isSystemSettingsRunning: Bool {
         !NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).isEmpty

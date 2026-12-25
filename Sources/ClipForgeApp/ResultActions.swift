@@ -110,6 +110,9 @@ final class ResultActions {
         alert.alertStyle = .warning
         alert.messageText = "仍要\(action)\(version)？"
         alert.informativeText = "这张图不包含后续添加的遮蔽，可能显示敏感信息。请确认图片内容后再操作。"
+        if action == "翻译" {
+            alert.informativeText += "使用第三方翻译时，识别出的原文会发送到该服务。"
+        }
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: "仍然\(action)")
         return alert.runModal() == .alertSecondButtonReturn
@@ -210,6 +213,7 @@ final class ResultActions {
             return
         }
 
+        guard allowExport(asset, action: "翻译") else { return }
         translationPreparationTask?.cancel()
         let requestID = UUID()
         translationPreparationRequestID = requestID

@@ -28,6 +28,7 @@ public struct RecordingTimeline: Sendable {
 public struct RecordingAudioMixer {
     public static let rate = 48_000
     private static let block = 480
+    private static let silence = [Float](repeating: 0, count: block * 2)
     private var blocks: [Int: [Float]] = [:]
     private var cursor = 0
     private let gain: Float
@@ -37,10 +38,12 @@ public struct RecordingAudioMixer {
     public mutating func append(_ samples: UnsafeBufferPointer<Float>, at seconds: Double) throws {
         let offset = seconds * Double(Self.rate)
         guard offset.isFinite, abs(offset - Double(cursor)) < Double(Self.rate * 5) else {
-            throw CaptureError.unavailable("音频时间戳异常，录制已停止。")
+            throw CaptureError.unavailable("音频时间戳异常。")
         }
         let start = Int(offset.rounded())
         let end = start + samples.count / 2
+        // A completely stale packet cannot contribute audio or clear an interruption warning.
+        guard end > cursor else { throw CaptureError.unavailable("音频样本已过期。") }
         var frame = max(cursor, start)
         while frame < end {
             let key = frame / Self.block
@@ -67,6 +70,10 @@ public struct RecordingAudioMixer {
                 let first = (cursor % Self.block) * 2
                 let last = first + (min(end, target) - cursor) * 2
                 try write(cursor, samples[first..<last].map { max(-1, min(1, $0)) })
+            } else {
+                // Keep AAC continuous even if all enabled inputs are temporarily missing.
+                let count = (min(end, target) - cursor) * 2
+                try write(cursor, count == Self.silence.count ? Self.silence : Array(Self.silence.prefix(count)))
             }
             cursor = min(end, target)
         }

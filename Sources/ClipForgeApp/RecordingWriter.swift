@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import ClipForgeCore
 import ScreenCaptureKit
@@ -25,6 +26,7 @@ struct RecordingOptions: Codable, Equatable, Sendable {
     var sound = RecordingSound.silent
     var cursor = true
     var countdown = 3
+    var microphoneID: String? = nil
 }
 
 private let rate = RecordingAudioMixer.rate
@@ -36,9 +38,11 @@ private struct AudioSource {
     private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                                        sampleRate: Double(rate), channels: 2, interleaved: true)!
 
-    mutating func read(_ sample: CMSampleBuffer, time: Double, into mixer: inout RecordingAudioMixer) throws {
+    mutating func read(_ sample: CMSampleBuffer, time: Double, into mixer: inout RecordingAudioMixer,
+                       measurePeak: Bool) throws -> Float {
         let invalid = CaptureError.unavailable("无法转换录制音频。")
-        guard let description = sample.formatDescription, sample.numSamples > 0 else { throw invalid }
+        guard let description = sample.formatDescription, description.mediaType == .audio,
+              description.mediaSubType == .linearPCM, sample.numSamples > 0 else { throw invalid }
         let source = AVAudioFormat(cmAudioFormatDescription: description)
         if converter?.inputFormat != source {
             converter = AVAudioConverter(from: source, to: format)
@@ -63,9 +67,15 @@ private struct AudioSource {
             return input
         }
         guard status != .error, let data = output.floatChannelData?[0] else { throw error ?? invalid as NSError }
+        guard output.frameLength > 0 else { throw invalid }
         let start = next.flatMap { abs($0 - time) < 0.001 ? $0 : nil } ?? time
-        try mixer.append(UnsafeBufferPointer(start: data, count: Int(output.frameLength) * 2), at: start)
+        let count = Int(output.frameLength) * 2
+        try mixer.append(UnsafeBufferPointer(start: data, count: count), at: start)
         next = start + Double(output.frameLength) / Double(rate)
+        // Meter the converted microphone alone, before applying the mixer's gain.
+        var peak: Float = 0
+        if measurePeak { vDSP_maxmgv(data, 1, &peak, vDSP_Length(count)) }
+        return peak
     }
 }
 
@@ -92,6 +102,13 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
     private var firstHost: Double?
     private var lastSystem: Double?
     private var lastMic: Double?
+    private var microphonePeak: Float = 0
+
+    struct Status: Sendable {
+        let seconds: Double
+        let microphoneLevel: Float
+        let audioWarning: String?
+    }
 
     init(url: URL, width: Int, height: Int, options: RecordingOptions,
          onError: @escaping @Sendable (String) -> Void) throws {
@@ -135,10 +152,11 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
     static var now: Double { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
     private var failure: Error { writer.error ?? CaptureError.unavailable("视频写入失败，请检查磁盘空间。") }
 
-    func begin() {
+    func begin(at host: Double = RecordingWriter.now) {
         queue.sync {
             active = true
-            firstHost = Self.now
+            firstHost = host
+            microphonePeak = 0
             lastMic = nil
             lastSystem = nil
         }
@@ -189,14 +207,23 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
     }
 
     func appendAudio(_ sample: CMSampleBuffer, host: Double, microphone: Bool) throws {
-        guard let position = timeline.position(at: host), audio != nil else { return }
-        if microphone {
-            try mic.read(sample, time: position, into: &mixer)
-            lastMic = host
-        } else {
-            try system.read(sample, time: position, into: &mixer)
-            lastSystem = host
+        guard microphone ? options.sound.micEnabled : options.sound.systemEnabled,
+              let position = timeline.position(at: host) else { return }
+        do {
+            if microphone {
+                let peak = try mic.read(sample, time: position, into: &mixer, measurePeak: true)
+                microphonePeak = max(microphonePeak, peak)
+                lastMic = host
+            } else {
+                _ = try system.read(sample, time: position, into: &mixer, measurePeak: false)
+                lastSystem = host
+            }
+        } catch {
+            // A bad packet or format change affects just this input. Retry on its next packet.
+            if microphone { mic = AudioSource() } else { system = AudioSource() }
+            return
         }
+        // Encoder failures still go through the normal stop-and-save path.
         try drain(until: position, flush: false)
     }
 
@@ -225,35 +252,50 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
         }
     }
 
-    func tick() async -> Double {
+    func tick(at host: Double? = nil) async -> Status {
         await withCheckedContinuation { reply in
             queue.async { [self] in
-                let now = Self.now
+                let now = host ?? Self.now
                 let value = timeline.position(at: now)
+                var warning: String?
                 if active, !failed, let start = firstHost {
-                    // ScreenCaptureKit can stop sending images when nothing changes.
-                    // Keep the video timeline advancing alongside an active audio track.
-                    if let value, let lastImage, value - lastTime.seconds >= 1,
-                       video.isReadyForMoreMediaData, writer.status == .writing {
-                        do { try write(lastImage, seconds: value) } catch { fail(error) }
-                    }
                     if writer.status == .failed { fail(failure) }
-                    else if value == nil && now - start > 8 { fail(CaptureError.unavailable("未收到录屏画面。")) }
-                    else if value != nil, options.sound.micEnabled, now - (lastMic ?? start) > 5 {
-                        fail(CaptureError.unavailable("未收到麦克风音频。"))
-                    } else if value != nil, options.sound.systemEnabled, now - (lastSystem ?? start) > 5 {
-                        fail(CaptureError.unavailable("未收到系统音频。"))
-                    }
+                    else if let value {
+                        do {
+                            // Keep both tracks moving even on a static screen with no audio callbacks.
+                            if let lastImage, value - lastTime.seconds >= 1, video.isReadyForMoreMediaData {
+                                try write(lastImage, seconds: value)
+                            }
+                            try drain(until: value, flush: false)
+                        } catch { fail(error) }
+                        warning = audioWarning(at: now, since: start)
+                    } else if now - start > 8 { fail(CaptureError.unavailable("未收到录屏画面。")) }
                 }
-                reply.resume(returning: value ?? timeline.completed)
+                // Map -54…0 dBFS to 0…1. Valid silent buffers still count as live input.
+                let level = microphonePeak > 0 ? min(1, max(0, 1 + 20 * log10(microphonePeak) / 54)) : 0
+                microphonePeak = 0
+                reply.resume(returning: Status(seconds: value ?? timeline.completed,
+                                               microphoneLevel: level, audioWarning: warning))
             }
         }
+    }
+
+    private func audioWarning(at now: Double, since start: Double) -> String? {
+        let missingMic = options.sound.micEnabled && now - (lastMic ?? start) > 5
+        let missingSystem = options.sound.systemEnabled && now - (lastSystem ?? start) > 5
+        if missingMic, lastMic != nil { mic = AudioSource(); lastMic = nil }
+        if missingSystem, lastSystem != nil { system = AudioSource(); lastSystem = nil }
+        if missingMic && missingSystem { return "音频中断" }
+        if missingMic { return "麦克风中断" }
+        if missingSystem { return "系统音频中断" }
+        return nil
     }
 
     func pause(at host: Double) async throws -> Double {
         try await withCheckedThrowingContinuation { reply in
             queue.async { [self] in
                 active = false
+                microphonePeak = 0
                 timeline.pause(at: host)
                 defer {
                     lastImage = nil
