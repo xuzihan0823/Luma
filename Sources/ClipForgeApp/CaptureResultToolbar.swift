@@ -1,6 +1,42 @@
 import AppKit
 import SwiftUI
+import ImageIO
 import ClipForgeCore
+
+// Serialize decodes during bursts of captures. The original stays on disk for all actions.
+actor ResultPreviewLoader {
+    static let bounds = CGSize(width: 560, height: 330)
+
+    func load(_ url: URL, backingScale: CGFloat) -> CGImage? {
+        guard !Task.isCancelled,
+              let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? CGFloat, width > 0,
+              let height = info[kCGImagePropertyPixelHeight] as? CGFloat, height > 0 else { return nil }
+        let bounds = Self.bounds
+        let scale = min(1, backingScale * min(bounds.width / width, bounds.height / height))
+        // At modest reductions the PNG thumbnail decoder retained large scratch
+        // buffers across repeated 4K captures. Draw once into a display-sized bitmap.
+        // Keep ImageIO downsampling for long images so they never need a full redraw.
+        if scale > 0.25, scale < 1, width * height <= 4096 * 2304,
+           let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+           let space = image.colorSpace, space.model == .rgb,
+           let context = CGContext(data: nil, width: Int(ceil(width * scale)), height: Int(ceil(height * scale)),
+                                   bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
+            return context.makeImage()
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, Int(ceil(max(width, height) * scale)))
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+}
 
 @MainActor
 final class CaptureResultToolbarController: NSObject {
@@ -8,6 +44,9 @@ final class CaptureResultToolbarController: NSObject {
     private let resultActions: ResultActions
     private let onBlurAsset: ((CaptureAsset) -> Void)?
     private let viewModel = CaptureResultPreviewViewModel()
+    private let loader = ResultPreviewLoader()
+    private var loadTask: Task<Void, Never>?
+    var previewImage: NSImage? { viewModel.previewImage }
     private var panel: NSPanel?
     var toolbarAnchor: NSView? { viewModel.toolbarAnchor ?? panel?.contentView }
     var onTourAction: ((ClipForgeShortcut) -> Void)?
@@ -31,7 +70,7 @@ final class CaptureResultToolbarController: NSObject {
     }
 
     func show(asset: CaptureAsset, onboarding: Bool = false) {
-        guard let url = asset.fileURL, let loadedImage = NSImage(contentsOf: url) else {
+        guard let url = asset.fileURL else {
             resultActions.showError(title: "无法显示截图", message: "截图不存在或无法读取。")
             return
         }
@@ -39,9 +78,10 @@ final class CaptureResultToolbarController: NSObject {
         viewModel.modeTitle = asset.previewTitle
         viewModel.dimensionText = "\(asset.pixelWidth) × \(asset.pixelHeight)"
 
-        viewModel.previewImage = loadedImage
-
-        let cardSize = computeCardSize(for: asset, image: loadedImage)
+        loadTask?.cancel()
+        viewModel.isLoading = true
+        viewModel.previewImage = nil
+        let cardSize = computeCardSize(for: asset)
         let panel = makePanelIfNeeded(initialSize: cardSize)
         panel.level = .floating
 
@@ -51,6 +91,18 @@ final class CaptureResultToolbarController: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         panel.layoutIfNeeded()
+        let backingScale = panel.backingScaleFactor
+        loadTask = Task { [weak self, loader] in
+            let image = await loader.load(url, backingScale: backingScale)
+            guard !Task.isCancelled, let self else { return }
+            guard let image else {
+                dismissPanel()
+                resultActions.showError(title: "无法显示截图", message: "截图不存在或无法读取。")
+                return
+            }
+            viewModel.previewImage = NSImage(cgImage: image, size: .zero)
+            viewModel.isLoading = false
+        }
         if onboarding {
             viewModel.guide.markShown()
         } else {
@@ -112,11 +164,16 @@ final class CaptureResultToolbarController: NSObject {
     private func dismissPanel() {
         viewModel.guide.dismiss()
         panel?.orderOut(nil)
+        loadTask?.cancel()
+        loadTask = nil
+        viewModel.isLoading = false
+        viewModel.previewImage = nil
+        asset = nil
     }
 
     // MARK: - Panel Construction & Layout
 
-    private func computeCardSize(for asset: CaptureAsset, image: NSImage?) -> CGSize {
+    private func computeCardSize(for asset: CaptureAsset) -> CGSize {
         let horizontalPadding: CGFloat = 24
         let headerAndToolbarHeight: CGFloat = 94
 
@@ -126,16 +183,13 @@ final class CaptureResultToolbarController: NSObject {
             let scale = max(1, CGFloat(asset.scale))
             logicalWidth = CGFloat(asset.pixelWidth) / scale
             logicalHeight = CGFloat(asset.pixelHeight) / scale
-        } else if let image, image.size.width > 0, image.size.height > 0 {
-            logicalWidth = image.size.width
-            logicalHeight = image.size.height
         } else {
             logicalWidth = 420
             logicalHeight = 240
         }
 
-        let maxPreviewWidth: CGFloat = 560
-        let maxPreviewHeight: CGFloat = 330
+        let maxPreviewWidth = ResultPreviewLoader.bounds.width
+        let maxPreviewHeight = ResultPreviewLoader.bounds.height
         let minPreviewWidth: CGFloat = 496
         let minPreviewHeight: CGFloat = 140
 
@@ -272,6 +326,7 @@ private final class ResultFirstMouseGlassEffectView: NSGlassEffectView {
 private final class CaptureResultPreviewViewModel: ObservableObject {
     let guide = FeatureGuide(.preview)
     weak var toolbarAnchor: NSView?
+    @Published var isLoading = false
     @Published var previewImage: NSImage?
     @Published var modeTitle: String = "区域截图"
     @Published var dimensionText: String = ""
@@ -393,10 +448,8 @@ private struct CaptureResultPreviewView: View {
                     .aspectRatio(contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .padding(4)
-            } else {
-                Text("无法加载截图预览")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
+            } else if viewModel.isLoading {
+                ProgressView().controlSize(.small).accessibilityLabel("正在加载截图预览")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

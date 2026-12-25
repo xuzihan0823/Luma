@@ -361,6 +361,9 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                 Task { await self.refreshHistory() }
             }
         )
+        editor.onClose = { [weak self] closed in
+            if self?.blurEditor === closed { self?.blurEditor = nil }
+        }
         blurEditor = editor
         editor.show(asset: asset)
     }

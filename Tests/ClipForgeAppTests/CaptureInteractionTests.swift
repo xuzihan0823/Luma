@@ -124,6 +124,23 @@ import Testing
     withExtendedLifetime(controller) {}
 }
 
+@Test("The preview retains color and fits a Retina card without resizing the original PNG")
+func retinaPreviewSize() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let image = try makeSolidImage(width: 1280, height: 720, r: 210, g: 30, b: 60)
+    let output = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+    CGImageDestinationAddImage(output, image, nil)
+    try #require(CGImageDestinationFinalize(output))
+    let loaded = await ResultPreviewLoader().load(url, backingScale: 2)
+    let preview = try #require(loaded)
+    #expect(preview.width == 1120 && preview.height == 630)
+    let pixel = try sampleRGBA(preview, x: 500, y: 300)
+    #expect(pixel.0 == 210 && pixel.1 == 30 && pixel.2 == 60)
+    let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+    #expect(CGImageSourceCreateImageAtIndex(source, 0, nil)?.width == 1280)
+}
+
 @Test("Result preview closes immediately after choosing copy")
 @MainActor func resultPreviewDismissesAfterCopy() throws {
     _ = NSApplication.shared
@@ -137,7 +154,9 @@ import Testing
     let url = directory.appendingPathComponent("shot.png")
     try data.write(to: url)
 
-    let actions = ResultActions()
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let actions = ResultActions(imagePasteboard: board)
     let controller = CaptureResultToolbarController(
         pinWindowManager: PinWindowManager(resultActions: actions),
         resultActions: actions
@@ -160,6 +179,7 @@ import Testing
         keyCode: 8
     ))
     #expect(panel.performKeyEquivalent(with: event))
+    #expect(board.data(forType: .png) == data)
     #expect(controller.previewWindow == nil)
     #expect(controller.activeAssetID == nil)
 }
@@ -608,4 +628,55 @@ func regionWindowBounds() throws {
     transparent.mouseDown(with: try event(.leftMouseDown, point))
     transparent.mouseUp(with: try event(.leftMouseUp, point))
     #expect(cancelled && result == nil)
+}
+
+@Test("Long capture requests only the selected display pixels and preserves odd dimensions")
+func longRegionConfiguration() throws {
+    let size = CGSize(width: 1920, height: 1080)
+    let rect = CGRect(x: 12.5, y: 20, width: 600.5, height: 400.5)
+    let config = try ScreenCaptureProvider.longCaptureConfiguration(size: size, scale: 2, selection: rect)
+    #expect(config.width == 1201 && config.height == 801)
+    #expect(config.sourceRect == CGRect(x: 12.5, y: 659.5, width: 600.5, height: 400.5))
+    #expect(!config.showsCursor && !config.capturesAudio)
+    #expect(throws: CaptureError.self) {
+        try ScreenCaptureProvider.longCaptureConfiguration(size: size, scale: 1, selection: .zero)
+    }
+}
+
+@Test("Live long capture crops the isolated test panel before stitching",
+      .enabled(if: ProcessInfo.processInfo.environment["LUMA_WINDOW_TEST"] == "1"))
+@MainActor func liveLongRegion() async throws {
+    _ = NSApplication.shared
+    try #require(CGPreflightScreenCaptureAccess())
+    let screen = try #require(NSScreen.main)
+    let area = CGRect(x: 71, y: 103, width: 171, height: 125)
+    let frame = area.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
+    let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                        backing: .buffered, defer: false)
+    panel.backgroundColor = .blue
+    panel.hasShadow = false
+    panel.animationBehavior = .none
+    panel.orderFrontRegardless()
+    panel.display()
+    defer { panel.close() }
+    try await Task.sleep(for: .milliseconds(250))
+    let content = try await ScreenCaptureProvider.fetchShareableContent()
+    let display = try #require(content.displays.first { $0.displayID == screen.recordingID })
+    let window = try #require(content.windows.first { $0.windowID == panel.windowNumber })
+    let filter = SendableContentFilter(value: SCContentFilter(display: display, including: [window]))
+    let id = display.displayID
+    let size = CGSize(width: display.width, height: display.height)
+    let cache = DisplayFilterCache<SendableContentFilter> {
+        [id: DisplayFilterEntry(displayID: id, filter: filter, pointSize: size)]
+    }
+    let sampler = LongCaptureRegionSampler(displayID: id, screenSize: screen.frame.size, filterCache: cache)
+    let (image, scale) = try await sampler.captureNext(selection: area)
+    let processor = LongCaptureProcessor()
+    let result = try await processor.begin(image: image, scale: scale)
+    let output = try await processor.finish(result.canvas)
+    #expect(output.width == Int(area.width * scale) && output.height == Int(area.height * scale))
+    for (x, y) in [(2, 2), (output.width - 3, output.height - 3)] {
+        let pixel = try sampleRGBA(output, x: x, y: y)
+        #expect(pixel.2 > 180 && pixel.0 < 80 && pixel.3 == 255)
+    }
 }

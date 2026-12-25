@@ -1,5 +1,5 @@
-//! C boundary for a serially owned macOS long capture. No borrowed pixels
-//! survive a call. The UI confirms a staged frame by using its generation.
+//! C boundary for a serially owned macOS long capture. Input is borrowed for
+//! one push. Final vertical image bytes remain valid for the handle's lifetime.
 use shot_image::{Image, buffer};
 use shot_stitch::{Axis, Checkpoint, Config, Edge, Status, Stitcher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -10,6 +10,7 @@ pub struct Session {
     height: usize,
     generation: u64,
     undo: Option<(u64, Checkpoint)>,
+    finished: Option<Vec<u32>>,
 }
 
 #[repr(C)]
@@ -47,6 +48,7 @@ impl Session {
             height: h as usize,
             generation: 0,
             undo: None,
+            finished: None,
         })
     }
 
@@ -63,9 +65,17 @@ impl Session {
         false
     }
 
-    fn push(&mut self, base: u64, next: u64, bytes: &[u8], stride: usize) -> Option<Step> {
+    fn push(
+        &mut self,
+        base: u64,
+        next: u64,
+        bytes: &[u8],
+        stride: usize,
+        bgra: bool,
+    ) -> Option<Step> {
         let row_bytes = self.width * 4;
-        if stride < row_bytes
+        if self.finished.is_some()
+            || stride < row_bytes
             || stride.checked_mul(self.height)? > bytes.len()
             || next <= self.generation
             || !self.select(base)
@@ -77,8 +87,14 @@ impl Session {
             .chunks_exact_mut(self.width)
             .zip(bytes.chunks_exact(stride))
         {
-            for (pixel, rgba) in row.iter_mut().zip(src.chunks_exact(4)) {
-                *pixel = u32::from_be_bytes([rgba[3], rgba[0], rgba[1], rgba[2]]);
+            // ScreenCaptureKit supplies BGRA in little-endian ARGB order.
+            // Copy it directly into the engine's owned frame, skipping a Swift redraw.
+            for (pixel, bytes) in row.iter_mut().zip(src.chunks_exact(4)) {
+                *pixel = if bgra {
+                    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+                } else {
+                    u32::from_be_bytes([bytes[3], bytes[0], bytes[1], bytes[2]])
+                };
             }
         }
         let frame = Image::from_pixels(self.width as i32, self.height as i32, pixels).ok()?;
@@ -106,6 +122,22 @@ impl Session {
             rejected: result.status == Status::NoMatch,
             limit: false,
         })
+    }
+
+    fn finish_vertical(&mut self, generation: u64, w: i32, h: i32) -> Option<*const u8> {
+        let count = buffer::pixel_count(w, h).ok()?;
+        if w as usize != self.width || !self.select(generation) {
+            return None;
+        }
+        if self.finished.is_none() {
+            if self.stitcher.dimensions() != (w, h) || self.stitcher.axis() != Axis::Vertical {
+                return None;
+            }
+            self.undo = None;
+            self.finished = Some(self.stitcher.take_vertical_rgba()?);
+        }
+        let pixels = self.finished.as_ref()?;
+        (pixels.len() == count).then(|| pixels.as_ptr().cast())
     }
 
     fn render(&mut self, generation: u64, rgba: &mut [u8], w: i32, h: i32) -> Option<()> {
@@ -158,23 +190,41 @@ pub unsafe extern "C" fn luma_stitch_push(
     session: *mut Session,
     base: u64,
     next: u64,
-    rgba: *const u8,
+    input: *const u8,
     len: usize,
     stride: usize,
+    bgra: bool,
     result: *mut Step,
 ) -> bool {
-    if session.is_null() || rgba.is_null() || result.is_null() || len > isize::MAX as usize {
+    if session.is_null() || input.is_null() || result.is_null() || len > isize::MAX as usize {
         return false;
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let bytes = unsafe { std::slice::from_raw_parts(rgba, len) };
-        let step = unsafe { &mut *session }.push(base, next, bytes, stride)?;
+        let bytes = unsafe { std::slice::from_raw_parts(input, len) };
+        let step = unsafe { &mut *session }.push(base, next, bytes, stride, bgra)?;
         unsafe { result.write(step) };
         Some(())
     }))
     .ok()
     .flatten()
     .is_some()
+}
+
+/// # Safety
+/// Exclusive live session. The returned RGBA buffer is immutable until destroy.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn luma_stitch_finish_vertical(
+    session: *mut Session,
+    generation: u64,
+    w: i32,
+    h: i32,
+) -> *const u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        unsafe { session.as_mut() }?.finish_vertical(generation, w, h)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(std::ptr::null())
 }
 
 /// # Safety
@@ -219,19 +269,19 @@ mod tests {
     #[test]
     fn both_edges_can_be_rolled_back_and_retried() {
         let mut s = Session::new(128, 320, 440, false).unwrap();
-        s.push(0, 1, &frame(100), 512).unwrap();
+        s.push(0, 1, &frame(100), 512, false).unwrap();
         for (i, start) in [160, 40, 140, 60].into_iter().enumerate() {
             let next = i as u64 + 2;
-            let result = s.push(1, next, &frame(start), 512).unwrap();
+            let result = s.push(1, next, &frame(start), 512, false).unwrap();
             assert_eq!(result.height, 320 + (100 - start as i32).abs());
             let mut out = vec![0; 320 * 512];
             s.render(1, &mut out, 128, 320).unwrap();
             assert!(out == frame(100));
             assert!(!s.select(next));
         }
-        let step = s.push(1, 6, &frame(60), 512).unwrap();
+        let step = s.push(1, 6, &frame(60), 512, false).unwrap();
         assert_eq!(step.height, 360);
-        let rejected = s.push(6, 7, &frame(200), 512).unwrap();
+        let rejected = s.push(6, 7, &frame(200), 512, false).unwrap();
         assert!(rejected.limit);
         let mut out = vec![0; 360 * 512];
         s.render(6, &mut out, 128, 360).unwrap();
@@ -248,14 +298,43 @@ mod tests {
     fn malformed_buffers_and_stale_generations_are_rejected() {
         let mut s = Session::new(128, 320, 600, false).unwrap();
         let src = frame(0);
-        assert!(s.push(0, 1, &src, usize::MAX).is_none());
-        assert!(s.push(0, 1, &src[..src.len() - 1], 512).is_none());
-        assert!(s.push(0, 1, &src, 511).is_none());
-        s.push(0, 1, &src, 512).unwrap();
-        s.push(1, 2, &frame(40), 512).unwrap();
-        assert!(s.push(0, 3, &src, 512).is_none());
+        assert!(s.push(0, 1, &src, usize::MAX, false).is_none());
+        assert!(s.push(0, 1, &src[..src.len() - 1], 512, false).is_none());
+        assert!(s.push(0, 1, &src, 511, false).is_none());
+        s.push(0, 1, &src, 512, false).unwrap();
+        s.push(1, 2, &frame(40), 512, false).unwrap();
+        assert!(s.push(0, 3, &src, 512, false).is_none());
         assert!(s.render(2, &mut [0; 4], 2, 1).is_none());
         assert!(s.render(2, &mut [0; 4], i32::MAX, 1).is_none());
+    }
+
+    #[test]
+    fn finished_vertical_buffer_matches_render_and_survives_retries() {
+        let mut s = Session::new(128, 320, 640, false).unwrap();
+        s.push(0, 1, &frame(100), 512, false).unwrap();
+        s.push(1, 2, &frame(40), 512, false).unwrap();
+        let mut expected = vec![0; 380 * 512];
+        s.render(2, &mut expected, 128, 380).unwrap();
+        s.push(2, 3, &frame(150), 512, false).unwrap();
+        assert!(s.finish_vertical(3, 128, 999).is_none());
+        let ptr = s.finish_vertical(2, 128, 380).unwrap();
+        assert!(s.finish_vertical(3, 128, 380).is_none());
+        assert!(s.finish_vertical(2, 128, 379).is_none());
+        assert!(s.push(2, 4, &frame(100), 512, false).is_none());
+        assert_eq!(s.finish_vertical(2, 128, 380), Some(ptr));
+        assert!(unsafe { std::slice::from_raw_parts(ptr, expected.len()) } == expected);
+    }
+
+    #[test]
+    fn padded_bgra_preserves_channels_and_alpha() {
+        let mut s = Session::new(32, 32, 128, false).unwrap();
+        let row = [[11, 22, 33, 128].repeat(32), vec![99; 16]].concat();
+        s.push(0, 1, &row.repeat(32), row.len(), true).unwrap();
+        let ptr = s.finish_vertical(1, 32, 32).unwrap();
+        assert!(
+            unsafe { std::slice::from_raw_parts(ptr, 32 * 32 * 4) }
+                == [33, 22, 11, 128].repeat(32 * 32)
+        );
     }
 
     #[test]
@@ -273,8 +352,8 @@ mod tests {
                     .copied()
                     .collect::<Vec<_>>()
             };
-            s.push(0, 1, &repeat(0), 512).unwrap();
-            let result = s.push(1, 2, &repeat(offset), 512).unwrap();
+            s.push(0, 1, &repeat(0), 512, false).unwrap();
+            let result = s.push(1, 2, &repeat(offset), 512, false).unwrap();
             assert_eq!(result.height, 320, "shift {offset}");
             assert!(result.rejected);
         }

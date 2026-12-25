@@ -384,6 +384,28 @@ struct ScreenCaptureProvider: CaptureProvider {
         return SCContentFilter(display: display, excludingWindows: excludedWindows)
     }
 
+    // Only the live long-capture sampler can crop at the source. Frozen region
+    // capture still needs the full display until the user finishes selecting.
+    static func longCaptureConfiguration(size: CGSize, scale: Double, selection: CGRect) throws -> SCStreamConfiguration {
+        guard scale.isFinite, scale >= 1 else {
+            throw CaptureError.unavailable("显示器缩放比例无效。")
+        }
+        let pixels = PixelCoordinateMapper(pointSize: size, scale: scale).pixelRect(for: selection)
+        guard !pixels.isEmpty, let width = Int(exactly: pixels.width),
+              pixels.height <= CGFloat(LongCaptureLimits.heightLimit(width: width)) else {
+            throw CaptureError.unavailable("长截图区域超出范围，请重新选择。")
+        }
+        let config = SCStreamConfiguration()
+        config.sourceRect = CGRect(x: pixels.minX / scale, y: pixels.minY / scale,
+                                   width: pixels.width / scale, height: pixels.height / scale)
+        config.width = width
+        config.height = Int(pixels.height)
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.showsCursor = false
+        config.capturesAudio = false
+        return config
+    }
+
     fileprivate static func captureFrame(
         filter: SCContentFilter,
         pointSize: CGSize
@@ -477,7 +499,7 @@ struct ScreenCaptureProvider: CaptureProvider {
     }
 }
 
-private actor LongCaptureRegionSampler {
+actor LongCaptureRegionSampler {
     private let displayID: CGDirectDisplayID
     private let screenSize: CGSize
     private let filterCache: DisplayFilterCache<SendableContentFilter>
@@ -500,31 +522,26 @@ private actor LongCaptureRegionSampler {
 
     func captureNext(selection: CGRect) async throws -> (image: CGImage, scale: Double) {
         let (filter, pointSize) = try await resolveFilter()
-        let displayScale = max(1, Double(filter.value.pointPixelScale))
-        let configuration = SCStreamConfiguration()
-        configuration.width = max(1, Int(pointSize.width * displayScale))
-        configuration.height = max(1, Int(pointSize.height * displayScale))
-        configuration.pixelFormat = kCVPixelFormatType_32BGRA
-        configuration.showsCursor = false
-        configuration.capturesAudio = false
-
-        let fullImage: CGImage = try await ScreenCaptureProvider.captureImage(
-            filter: filter.value,
-            configuration: configuration
-        )
-        let mapper = PixelCoordinateMapper(pointSize: screenSize, scale: displayScale)
-        let pixelRect = mapper.pixelRect(for: selection)
-        guard let cropped = fullImage.cropping(to: pixelRect) else {
-            throw CaptureError.unavailable("长截图区域超出显示器范围。")
+        guard pointSize == screenSize else {
+            throw CaptureError.unavailable("显示器分辨率已改变，请重新选择。")
         }
-        return (try ScreenCaptureProvider.materialize(cropped), displayScale)
+        let scale = max(1, Double(filter.value.pointPixelScale))
+        let config = try ScreenCaptureProvider.longCaptureConfiguration(
+            size: screenSize, scale: scale, selection: selection
+        )
+        let image = try await ScreenCaptureProvider.captureImage(filter: filter.value, configuration: config)
+        guard image.width == config.width, image.height == config.height else {
+            throw CaptureError.unavailable("长截图选区尺寸已改变，请重新选择。")
+        }
+        if LongCaptureProcessor.isBGRA(image) { return (image, scale) }
+        return (try ScreenCaptureProvider.materialize(image), scale)
     }
 
     private func resolveFilter() async throws -> (SendableContentFilter, CGSize) {
         if let cachedFilter {
             return (cachedFilter, cachedPointSize)
         }
-        guard let entry = try await filterCache.entry(for: displayID) else {
+        guard let entry = try await filterCache.entry(for: displayID), entry.displayID == displayID else {
             throw CaptureError.unavailable("显示器已经断开。")
         }
         cachedFilter = entry.filter

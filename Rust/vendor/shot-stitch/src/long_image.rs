@@ -272,6 +272,28 @@ impl LongImage {
             .map_err(|_| ImageError::Allocation)?;
         let start = self.top * width;
         data.extend_from_slice(&self.pixels[start..start + self.used * width]);
+        self.restore_ends(&mut data);
+        Image::from_pixels(self.width, self.height(), data)
+    }
+
+    // Luma: consume the canvas only on final vertical export. Reuse its allocation,
+    // even when prepending frames left blank rows before the first visible pixel.
+    pub fn into_rgba(mut self) -> Vec<u32> {
+        let width = self.width as usize;
+        let start = self.top * width;
+        let len = self.used * width;
+        let mut pixels = self.take_pixels();
+        pixels.copy_within(start..start + len, 0);
+        pixels.truncate(len);
+        self.restore_ends(&mut pixels);
+        for pixel in &mut pixels {
+            *pixel = pixel.rotate_left(8).to_be();
+        }
+        pixels
+    }
+
+    fn restore_ends(&self, data: &mut [u32]) {
+        let width = self.width as usize;
         let later = self.later.min(1);
         for end in [&self.ends[1 - later], &self.ends[later]]
             .into_iter()
@@ -291,7 +313,6 @@ impl LongImage {
                 }
             }
         }
-        Image::from_pixels(self.width, self.height(), data)
     }
 
     /// 【长图拼接】【扩容预留】按顶部增长量 grow_top 与底部增长量 grow_bottom 预留像素空间，返回结果

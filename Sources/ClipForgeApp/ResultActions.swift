@@ -33,6 +33,7 @@ final class ResultActions {
     // A pin, preview or latestAsset can still hold a snapshot from before the export.
     private var redactionSources = Set<UUID>()
     private let confirmEarlierVersion: @MainActor (CaptureAsset, String) -> Bool
+    private let imagePasteboard: NSPasteboard
     private let ocrService: any OCRRecognizing
     let ocrResultPanel: OCRResultPanelController
     let translationResultPanel: TranslationResultPanelController
@@ -51,8 +52,10 @@ final class ResultActions {
         ocrService: any OCRRecognizing = VisionOCRService(),
         ocrResultPanel: OCRResultPanelController? = nil,
         translationResultPanel: TranslationResultPanelController? = nil,
+        imagePasteboard: NSPasteboard = .general,
         confirmEarlierVersion: @escaping @MainActor (CaptureAsset, String) -> Bool = ResultActions.confirmExport
     ) {
+        self.imagePasteboard = imagePasteboard
         self.confirmEarlierVersion = confirmEarlierVersion
         self.ocrService = ocrService
         self.ocrResultPanel = ocrResultPanel ?? OCRResultPanelController()
@@ -98,9 +101,8 @@ final class ResultActions {
         guard allowExport(asset, action: "复制") else { return false }
         do {
             let data = try imageData(asset: asset)
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            guard pasteboard.setData(data, forType: .png) else {
+            imagePasteboard.clearContents()
+            guard imagePasteboard.setData(data, forType: .png) else {
                 throw ResultActionError.clipboardWriteFailed
             }
             return true

@@ -137,6 +137,17 @@ impl Stitcher {
         (self.long.height() > 0).then(|| crate::StitchedView::from_long(&self.long, self.axis))
     }
 
+    /// Luma: return packed, native-memory RGBA bytes in the original allocation.
+    /// Horizontal sessions still need display-coordinate transposition.
+    pub fn take_vertical_rgba(&mut self) -> Option<Vec<u32>> {
+        if self.axis != Axis::Vertical || self.long.height() == 0 {
+            return None;
+        }
+        let empty = Self::new(self.config).ok()?;
+        let previous = std::mem::replace(self, empty);
+        Some(previous.long.into_rgba())
+    }
+
     /// 【长图拼接】【所有权转交】生成最终端帧还原图像并重置当前会话释放内存，空图时返回 None
     pub fn take_image(&mut self) -> Option<crate::StitchedImage> {
         if self.long.height() == 0 {
