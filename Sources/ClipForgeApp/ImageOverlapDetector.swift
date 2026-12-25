@@ -38,6 +38,12 @@ struct LongCaptureProcessor: Sendable {
         let prepended: Bool
     }
 
+    static func isBGRA(_ image: CGImage) -> Bool {
+        image.bitsPerComponent == 8 && image.bitsPerPixel == 32 &&
+        image.alphaInfo == .premultipliedFirst &&
+        image.bitmapInfo.intersection(.byteOrderMask) == .byteOrder32Little
+    }
+
     func begin(image: CGImage, scale: Double, horizontal: Bool = false) async throws -> Update {
         try Task.checkCancellation()
         let session = try StitchSession(image: image, scale: scale, horizontal: horizontal)
@@ -57,8 +63,8 @@ struct LongCaptureProcessor: Sendable {
     }
 }
 
-/// The handle never escapes this actor. A reset creates an independent session,
-/// so a cancelled worker cannot modify the replacement canvas.
+/// Only this actor calls Rust. A completed vertical CGImage retains the handle
+/// for its immutable backing bytes, even after the UI releases the canvas.
 private actor StitchSession {
     private final class Handle {
         let pointer: OpaquePointer
@@ -74,6 +80,7 @@ private actor StitchSession {
     private let scale: Double
     private let colorSpace: CGColorSpace
     private var nextGeneration: UInt64 = 0
+    private var finalized: (request: UInt64, generation: UInt64, height: Int)?
 
     init(image: CGImage, scale: Double, horizontal: Bool) throws {
         width = image.width
@@ -95,18 +102,19 @@ private actor StitchSession {
 
     func push(_ image: CGImage, previous: LongCaptureProcessor.Canvas?, previewRequested: Bool = true) throws -> LongCaptureProcessor.Update {
         try Task.checkCancellation()
-        // ScreenCaptureProvider.materialize emits premultiplied RGBA in display space.
+        let bgra = LongCaptureProcessor.isBGRA(image)
+        let rgba = image.alphaInfo == .premultipliedLast &&
+            image.bitmapInfo.intersection(.byteOrderMask) != .byteOrder32Little
         guard image.width == width, image.height == height,
               image.bitsPerComponent == 8, image.bitsPerPixel == 32,
-              image.alphaInfo == .premultipliedLast,
-              image.bitmapInfo.intersection(.byteOrderMask) != .byteOrder32Little,
+              bgra || rgba,
               let bytes = image.dataProvider?.data, let source = CFDataGetBytePtr(bytes) else {
             throw CaptureError.unavailable("长截图帧无效或尺寸已变化，请重置。")
         }
         nextGeneration += 1
         var step = LumaStep()
         let ok = luma_stitch_push(handle.pointer, previous?.generation ?? 0, nextGeneration,
-                                  source, CFDataGetLength(bytes), image.bytesPerRow, &step)
+                                  source, CFDataGetLength(bytes), image.bytesPerRow, bgra, &step)
         withExtendedLifetime(bytes) {}
         guard ok else { throw CaptureError.unavailable("无法拼接当前画面，请重试或重置。") }
         try Task.checkCancellation()
@@ -130,6 +138,14 @@ private actor StitchSession {
     }
 
     func finish(_ canvas: LongCaptureProcessor.Canvas) throws -> CGImage {
+        try Task.checkCancellation()
+        if let finalized {
+            guard finalized.request == canvas.generation else {
+                throw CaptureError.unavailable("长截图已完成，无法切换到其他帧。")
+            }
+            return try verticalImage(request: finalized.request, generation: finalized.generation, height: finalized.height)
+        }
+        var selected = canvas
         // A blinking tooltip can keep the signature changing after scrolling
         // stops. Flush a small pending edge only if two actual frames agreed on
         // its position. Never change the live anchor during an active scroll.
@@ -137,10 +153,30 @@ private actor StitchSession {
             let final = try push(last, previous: canvas, previewRequested: false)
             let expected = max(-canvas.position, canvas.position + canvas.frameLength - canvas.length)
             if final.canvas.length == canvas.length + expected && final.prepended == (canvas.position < 0) {
-                return try render(final.canvas, preview: false)
+                selected = final.canvas
             }
         }
-        return try render(canvas, preview: false)
+        if horizontal { return try render(selected, preview: false) }
+        try Task.checkCancellation()
+        return try verticalImage(request: canvas.generation, generation: selected.generation, height: selected.height)
+    }
+
+    private func verticalImage(request: UInt64, generation: UInt64, height: Int) throws -> CGImage {
+        guard let bytes = luma_stitch_finish_vertical(handle.pointer, generation, Int32(width), Int32(height)) else {
+            throw CaptureError.unavailable("无法生成长截图。")
+        }
+        // A confirmed pending edge can advance the Rust generation on first finish.
+        // Remember both IDs so a retry never pushes that frame twice.
+        finalized = (request, generation, height)
+        let owner = Unmanaged.passRetained(handle)
+        guard let provider = CGDataProvider(dataInfo: owner.toOpaque(), data: bytes, size: width * height * 4,
+                                             releaseData: { info, _, _ in
+            if let info { Unmanaged<Handle>.fromOpaque(info).release() }
+        }) else {
+            owner.release()
+            throw CaptureError.unavailable("无法读取长截图像素。")
+        }
+        return try makeImage(provider: provider, width: width, height: height, preview: false)
     }
 
     func render(_ canvas: LongCaptureProcessor.Canvas, preview: Bool) throws -> CGImage {
@@ -155,8 +191,14 @@ private actor StitchSession {
         CFDataSetLength(data, w * h * 4)
         guard luma_stitch_render(handle.pointer, canvas.generation, CFDataGetMutableBytePtr(data),
                                  CFDataGetLength(data), Int32(w), Int32(h)),
-              let provider = CGDataProvider(data: data),
-              let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
+              let provider = CGDataProvider(data: data) else {
+            throw CaptureError.unavailable("无法生成长截图。")
+        }
+        return try makeImage(provider: provider, width: w, height: h, preview: preview)
+    }
+
+    private func makeImage(provider: CGDataProvider, width w: Int, height h: Int, preview: Bool) throws -> CGImage {
+        guard let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
                                   bytesPerRow: w * 4, space: colorSpace,
                                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                                   provider: provider, decode: nil, shouldInterpolate: preview, intent: .defaultIntent) else {

@@ -273,3 +273,19 @@ func confirmedScrollTail() async throws {
     let expected = try scrollingFrame(100, length: 383)
     #expect((result.dataProvider?.data as Data?) == (expected.dataProvider?.data as Data?))
 }
+
+@Test("Rust-backed output remains readable after releasing the canvas and retrying completion")
+func verticalImageLifetime() async throws {
+    func finish() async throws -> CGImage {
+        let processor = LongCaptureProcessor()
+        let seed = try await processor.begin(image: scrollingFrame(100), scale: 2)
+        let update = try await processor.sample(scrollingFrame(40), previous: seed.canvas)
+        let output = try await processor.finish(update.canvas)
+        _ = try await processor.finish(update.canvas)
+        return output
+    }
+    let output = try await finish()
+    let expected = try scrollingFrame(40, length: 380)
+    #expect(output.height == expected.height)
+    #expect((output.dataProvider?.data as Data?) == (expected.dataProvider?.data as Data?))
+}

@@ -4,11 +4,11 @@
 
 ## 集成边界
 
-- `src/lib.rs` 将 Swift 采集的预乘 RGBA 转为原生 ARGB。C 头文件在 `Sources/CShotStitch/include`。Swift 的 StitchSession actor 串行持有一个不透明句柄。输入与输出缓冲区只在一次调用内借用。
+- `src/lib.rs` 直接读取 ScreenCaptureKit 选区的预乘 BGRA 像素，兼容预乘 RGBA 输入。C 头文件在 `Sources/CShotStitch/include`。Swift 的 StitchSession actor 串行持有一个不透明句柄。推帧和普通渲染只在调用期间借用外部缓冲区。
 - 每帧开始时，调用者传入最后一次被 UI 接受的版本号。若上一帧因暂停、取消或完成未被 UI 采纳，下次取帧或导出会先回滚。重置和切换方向会创建独立会话。每个会话只支持撤销最近一次推帧。
 - `shot-stitch/src/session.rs`、`lib.rs` 和 `long_image.rs` 增加了单步检查点与长度预算。检查点保存元数据和本次可能覆盖的一个视口，避免每帧复制整幅长图。更新上游时需要复核首帧替换、顶部插入、底部追加和已知位置修复这四处像素写入范围。
 - `shot-stitch/src/algorithm.rs` 增加了周期性列表的歧义保护。两个间距大于 6 像素、评分相近且都能逐行解释重叠内容的位移会被拒绝。相同位移的重复候选不算冲突。
-- 预览和导出均读取带首尾还原的 StitchedView。Swift 生成小图供原生侧栏使用，完成时输出全分辨率 CGImage，沿用现有 PNG、贴图、OCR 和翻译链路。连续两帧确认同一微小边缘位移时，完成操作会用最后一帧触发引擎的静止补齐，并核对增长量和方向。
+- 侧栏预览、切换方向和横向导出读取带首尾还原的 `StitchedView`。竖向完成时，`luma_stitch_finish_vertical` 在原画布上还原首尾并转换为预乘 RGBA，同时释放撤销记录和匹配状态。此后拒绝推帧，像素只读。`CGDataProvider` 持有会话句柄直到图片释放，PNG 编码、贴图、OCR 和翻译仍走原有路径。连续两帧确认同一微小边缘位移时，完成操作会用最后一帧触发引擎的静止补齐，并核对增长量和方向。
 
 ## 在仓库根目录验证
 

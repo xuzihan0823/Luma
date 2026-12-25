@@ -62,6 +62,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
     private let onHistoryChanged: (() -> Void)?
     private let onPinAsset: ((CaptureAsset) -> Void)?
     private let onCompleted: ((CaptureAsset) -> Void)?
+    var onClose: ((BlurEditorWindowController) -> Void)?
     private let viewModel = BlurEditorViewModel()
 
     private lazy var editorToolbar = BlurEditorToolbar(viewModel: viewModel)
@@ -102,6 +103,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
         guard let url = asset.fileURL,
                let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            close()
             showError(title: "无法编辑截图", message: "截图不存在或无法读取。")
             return
         }
@@ -152,18 +154,22 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
     }
 
     func close() {
-        viewModel.guide.dismiss()
-        detectionTask?.cancel()
-        copyFeedbackTask?.cancel()
-        exportTask?.cancel()
         panel?.orderOut(nil)
+        finishClosing()
     }
 
     func windowWillClose(_ notification: Notification) {
+        finishClosing()
+    }
+
+    private func finishClosing() {
         viewModel.guide.dismiss()
         detectionTask?.cancel()
         copyFeedbackTask?.cancel()
         exportTask?.cancel()
+        let notify = onClose
+        onClose = nil
+        notify?(self)
     }
 
     // MARK: - Actions

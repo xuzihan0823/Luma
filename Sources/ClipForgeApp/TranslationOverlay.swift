@@ -76,6 +76,7 @@ struct TranslationImageSource: Sendable {
 final class TranslationOverlay: NSScrollView {
     private let canvas = Canvas(frame: .zero)
     private var loading: Task<Void, Never>?
+    private var pendingRelease: Task<Void, Never>?
     var onFailure: (() -> Void)?
     var hasImage: Bool { canvas.image != nil }
 
@@ -93,7 +94,20 @@ final class TranslationOverlay: NSScrollView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    func releaseWhenHidden(after delay: Duration = .seconds(3)) {
+        // Cancel unfinished work immediately. Keep zoom for quick mode switches.
+        guard hasImage else { clear(); return }
+        pendingRelease?.cancel()
+        pendingRelease = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, isHidden else { return }
+            clear()
+        }
+    }
+
     func clear() {
+        pendingRelease?.cancel()
+        pendingRelease = nil
         loading?.cancel()
         loading = nil
         canvas.labels = []
@@ -103,6 +117,8 @@ final class TranslationOverlay: NSScrollView {
     }
 
     func show(_ source: TranslationImageSource, labels: [TranslationImageSource.Label]) {
+        pendingRelease?.cancel()
+        pendingRelease = nil
         guard !hasImage, loading == nil else { return }
         loading = Task { [weak self] in
             let preview = await source.preview()

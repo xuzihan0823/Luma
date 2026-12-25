@@ -213,3 +213,91 @@ func captureHistoryPreview() async throws {
     #expect(settings.historyRetention.days == 7)
     #expect(HistoryRetention(defaults: defaults).days == 7)
 }
+
+@Test("A preview decodes at display size and cannot reappear after dismissal")
+@MainActor func resultPreviewMemory() async throws {
+    _ = NSApplication.shared
+    let fixture = try HistoryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let asset = try await fixture.add(1)
+    let loader = ResultPreviewLoader()
+    let reduced = await loader.load(fixture.source, backingScale: 2)
+    #expect(reduced?.height == 660)
+    #expect((reduced?.width ?? 0) <= 42)
+    let actions = ResultActions()
+    let controller = CaptureResultToolbarController(
+        pinWindowManager: PinWindowManager(resultActions: actions), resultActions: actions
+    )
+    for waitForImage in [true, false] {
+        controller.show(asset: asset, onboarding: true)
+        let panel = try #require(controller.previewWindow)
+        if waitForImage {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while controller.previewImage == nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(controller.previewImage != nil)
+        }
+        let escape = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,
+            context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+        ))
+        #expect(panel.performKeyEquivalent(with: escape))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(controller.previewImage == nil)
+        #expect(controller.activeAssetID == nil)
+    }
+    let url = try #require(asset.fileURL)
+    let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+    #expect(CGImageSourceCreateImageAtIndex(source, 0, nil)?.height == 3200)
+}
+
+@Test("Closing the editor dismisses its owner exactly once through either route", arguments: [true, false])
+@MainActor func releaseBlurEditor(native: Bool) throws {
+    var editor: BlurEditorWindowController? = BlurEditorWindowController(
+        assetStore: AssetStore(rootURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+        resultActions: ResultActions()
+    )
+    let observed = { [weak editor] in editor }
+    var count = 0
+    editor?.onClose = { closed in
+        #expect(editor === closed)
+        count += 1
+        editor = nil
+    }
+    if native {
+        editor?.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+    } else {
+        editor?.close()
+    }
+    #expect(count == 1)
+    #expect(observed() == nil)
+}
+
+@Test("Switching back cancels overlay eviction, remaining hidden drops the original")
+@MainActor func translationImageEviction() async throws {
+    _ = NSApplication.shared
+    let fixture = try HistoryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let source = TranslationImageSource(id: UUID(), url: fixture.source, bounds: [])
+    let overlay = TranslationOverlay()
+    overlay.show(source, labels: [])
+    let deadline = ContinuousClock.now + .seconds(3)
+    while !overlay.hasImage && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(overlay.hasImage)
+    overlay.isHidden = true
+    overlay.releaseWhenHidden(after: .milliseconds(10))
+    overlay.isHidden = false
+    overlay.show(source, labels: [])
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(overlay.hasImage)
+    overlay.isHidden = true
+    overlay.releaseWhenHidden(after: .zero)
+    let limit = ContinuousClock.now + .seconds(3)
+    while overlay.hasImage && ContinuousClock.now < limit {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(!overlay.hasImage)
+}

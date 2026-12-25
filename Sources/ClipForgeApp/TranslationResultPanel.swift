@@ -247,6 +247,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         editors.isHidden = index != 0
         bilingualScroll.isHidden = index != 1
         overlay.isHidden = index != 2
+        if overlay.isHidden { overlay.releaseWhenHidden() }
         if index == 2, let imageSource, let labels {
             overlay.show(imageSource, labels: labels)
             setStatus("双指缩放查看覆盖效果，完整译文见双语对照。")
