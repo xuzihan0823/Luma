@@ -17,6 +17,8 @@ actor VisionWorker {
 
     enum Reply: Codable {
         case ready
+        case progress
+        case provisional([OCRLine])
         case lines([OCRLine])
         case targets(SmartRedactionDetectionResult)
         case failed
@@ -28,11 +30,16 @@ actor VisionWorker {
 
     private let executable: URL?
     private let idleDelay: Duration
+    private let timeout: Duration
+    private let recoveryTimeout: Duration
     private var connection: Connection?
     private var expiry: Task<Void, Never>?
     var running: Bool { connection?.process.isRunning == true }
 
-    init(executable: URL? = Bundle.main.executableURL, idleDelay: Duration = .seconds(20)) {
+    init(executable: URL? = Bundle.main.executableURL, idleDelay: Duration = .seconds(20),
+         timeout: Duration = .seconds(8), recoveryTimeout: Duration = .milliseconds(1200)) {
+        self.timeout = timeout
+        self.recoveryTimeout = recoveryTimeout
         self.executable = executable
         self.idleDelay = idleDelay
     }
@@ -65,6 +72,44 @@ actor VisionWorker {
     }
 
     func exchange(_ request: Request) throws -> Reply {
+        do {
+            return try attempt(request)
+        } catch {
+            try Task.checkCancellation()
+            guard case .recognize(let url, _) = request else { throw error }
+            // Retry once in a fresh process using the fast startup revision.
+            return try attempt(.recognize(url, startup: true))
+        }
+    }
+
+    private func receive(_ request: Request, from output: FileHandle) throws -> Reply {
+        let limit: Duration
+        switch request {
+        case .prime: limit = min(timeout, .seconds(4))
+        case .recognize: limit = timeout
+        case .detect: limit = .seconds(120)
+        }
+        while true {
+            let reply = try VisionPipe.read(Reply.self, from: output, cancellable: true, timeout: limit)
+            switch reply {
+            case .progress:
+                // A long capture can take many seconds, but each tile must make progress.
+                continue
+            case .provisional(let primary):
+                do {
+                    let final = try VisionPipe.read(Reply.self, from: output, cancellable: true, timeout: recoveryTimeout)
+                    if case .lines = final { return final }
+                } catch {
+                    try Task.checkCancellation()
+                }
+                stop()
+                return .lines(primary)
+            default: return reply
+            }
+        }
+    }
+
+    private func attempt(_ request: Request) throws -> Reply {
         try Task.checkCancellation()
         // A real request can win the race with the startup primer.
         if case .prime = request, running { return .ready }
@@ -76,14 +121,14 @@ actor VisionWorker {
             }
             guard let connection else { throw CocoaError(.executableNotLoadable) }
             try VisionPipe.write(request, to: connection.input)
-            let reply = try VisionPipe.read(Reply.self, from: connection.output, cancellable: true)
+            let reply = try receive(request, from: connection.output)
             try Task.checkCancellation()
             // Never evict the startup detector before the first user request.
             if case .prime = request {
                 if case .failed = reply { stop() }
                 return reply
             }
-            if idleDelay == .zero {
+            if idleDelay == .zero || !running {
                 stop()
             } else {
                 scheduleExpiry()
@@ -144,7 +189,11 @@ actor VisionWorker {
                             guard url.isFileURL else { throw OCRServiceError.missingFile }
                             // Each replacement process needs the same first-request
                             // protection as the original process after an install.
-                            let lines = try VisionOCRService.readFile(url, startup: startup || !hasRecognizedText)
+                            let lines = try VisionOCRService.readFile(url, startup: startup || !hasRecognizedText) {
+                                try VisionPipe.write(Reply.progress, to: output)
+                            } provisional: { primary in
+                                try VisionPipe.write(Reply.provisional(primary), to: output)
+                            }
                             if !lines.isEmpty { hasRecognizedText = true }
                             reply = .lines(lines)
                         case let .detect(url, cold):
@@ -176,20 +225,31 @@ enum VisionPipe {
         try file.write(contentsOf: data)
     }
 
-    static func read<T: Decodable>(_ type: T.Type, from file: FileHandle, cancellable: Bool = false) throws -> T {
+    static func read<T: Decodable>(_ type: T.Type, from file: FileHandle, cancellable: Bool = false,
+                                   timeout: Duration? = nil) throws -> T {
+        // One deadline covers the header and all body fragments.
+        let deadline = timeout.map { ContinuousClock.now.advanced(by: $0) }
         func receive(_ count: Int) throws -> Data {
             var data = Data()
             while data.count < count {
-                if cancellable {
-                    try Task.checkCancellation()
+                if cancellable || deadline != nil {
+                    if cancellable { try Task.checkCancellation() }
+                    if let deadline, ContinuousClock.now >= deadline { throw OCRServiceError.timedOut }
                     var fd = pollfd(fd: file.fileDescriptor, events: Int16(POLLIN), revents: 0)
                     let ready = poll(&fd, 1, 100)
                     if ready == 0 || (ready < 0 && errno == EINTR) { continue }
                     guard ready > 0 else { throw CocoaError(.fileReadUnknown) }
                 }
-                guard let chunk = try file.read(upToCount: min(count - data.count, 65536)), !chunk.isEmpty
-                else { throw CocoaError(.fileReadCorruptFile) }
-                data.append(chunk)
+                // FileHandle.read(upToCount:) can block until the entire count
+                // arrives on macOS. One POSIX read returns the available fragment,
+                // then the next poll checks cancellation and the same deadline.
+                var chunk = Data(count: min(count - data.count, 65536))
+                let bytes = chunk.withUnsafeMutableBytes {
+                    Darwin.read(file.fileDescriptor, $0.baseAddress, $0.count)
+                }
+                if bytes < 0 && errno == EINTR { continue }
+                guard bytes > 0 else { throw CocoaError(.fileReadCorruptFile) }
+                data.append(chunk.prefix(bytes))
             }
             return data
         }
