@@ -27,11 +27,10 @@ public struct AssetHistory: Sendable {
 
 public actor AssetStore {
     public nonisolated let rootURL: URL
-    private let indexURL: URL
-    private var assets: [UUID: CaptureAsset]
-    private let indexReadable: Bool
+    // Initializers run on the caller's executor. Defer disk I/O and decoding until actor access.
+    private lazy var index = AssetIndex(rootURL: rootURL)
+    private var assets: [UUID: CaptureAsset] { index.assets }
     private var historyOrder: [UUID]?
-    private var historyRevision = UUID()
 
     public init() {
         self.init(rootURL: Self.defaultRootURL)
@@ -39,14 +38,10 @@ public actor AssetStore {
 
     public init(rootURL: URL) {
         self.rootURL = rootURL
-        self.indexURL = rootURL.appendingPathComponent("assets.json")
-        let loaded = Self.loadAssets(from: indexURL)
-        self.assets = loaded ?? [:]
-        self.indexReadable = loaded != nil
     }
 
     public func register(_ asset: CaptureAsset) throws -> CaptureAsset {
-        guard indexReadable else { throw AssetStoreError.unreadableIndex }
+        guard index.isReadable else { throw AssetStoreError.unreadableIndex }
         try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
         let previous = assets[asset.id]
         var created: [URL] = []
@@ -61,12 +56,16 @@ public actor AssetStore {
             )
             managed.hasRedactedExport = previous?.hasRedactedExport ?? asset.hasRedactedExport
             if managed == previous { return managed }
-            var updated = assets
-            updated[asset.id] = managed
-            if let source = managed.redactedFromID, source != asset.id {
-                updated[source]?.hasRedactedExport = true
+            if previous == nil, managed.redactedFromID == nil {
+                try index.append(managed)
+            } else {
+                var updated = assets
+                updated[asset.id] = managed
+                if let source = managed.redactedFromID, source != asset.id {
+                    updated[source]?.hasRedactedExport = true
+                }
+                try index.replace(with: updated)
             }
-            try commit(updated)
             if historyOrder != nil, previous?.createdAt != managed.createdAt {
                 if previous != nil { historyOrder?.removeAll { $0 == managed.id } }
                 let index = insertionIndex(for: managed)
@@ -84,7 +83,7 @@ public actor AssetStore {
         guard let asset = assets[id], asset.hasRedactedExport != true else { return }
         var updated = assets
         updated[id]?.hasRedactedExport = true
-        try commit(updated)
+        try index.replace(with: updated)
     }
 
     public func asset(for id: UUID) -> CaptureAsset? {
@@ -114,12 +113,12 @@ public actor AssetStore {
     /// Only delete the confirmed snapshot. A capture registered during confirmation must survive.
     @discardableResult
     public func remove(_ ids: Set<UUID>, keeping protected: Set<UUID>) throws -> Set<UUID> {
-        guard indexReadable else { throw AssetStoreError.unreadableIndex }
+        guard index.isReadable else { throw AssetStoreError.unreadableIndex }
         let removed = ids.subtracting(protected).compactMap { assets[$0] }
         guard !removed.isEmpty else { return [] }
         var updated = assets
         for item in removed { updated.removeValue(forKey: item.id) }
-        try commit(updated)
+        try index.replace(with: updated)
         let removedIDs = Set(removed.map(\.id))
         historyOrder?.removeAll { removedIDs.contains($0) }
         for item in removed { cleanupFiles(for: item) }
@@ -144,9 +143,9 @@ public actor AssetStore {
         let pageSize = 50
         let order = orderedIDs()
         var result = current
-        if current.revision != historyRevision || recheckFiles {
+        if current.revision != index.revision || recheckFiles {
             result = AssetHistory()
-            result.revision = historyRevision
+            result.revision = index.revision
             result.hasRecords = !order.isEmpty
             if let last = current.items.last {
                 var known = current.items[...]
@@ -245,31 +244,6 @@ public actor AssetStore {
             } catch {
                 NSLog("ClipForge AssetStore 文件清理失败：\(error.localizedDescription)")
             }
-        }
-    }
-
-    private func commit(_ updated: [UUID: CaptureAsset]) throws {
-        guard indexReadable else { throw AssetStoreError.unreadableIndex }
-        let data = try JSONEncoder().encode(Array(updated.values))
-        try data.write(to: indexURL, options: .atomic)
-        assets = updated
-        historyRevision = UUID()
-    }
-
-    private static func loadAssets(from indexURL: URL) -> [UUID: CaptureAsset]? {
-        do {
-            let data = try Data(contentsOf: indexURL)
-            let decoded = try JSONDecoder().decode([CaptureAsset].self, from: data)
-            var loaded: [UUID: CaptureAsset] = [:]
-            for asset in decoded {
-                guard loaded.updateValue(asset, forKey: asset.id) == nil else { throw AssetStoreError.unreadableIndex }
-            }
-            return loaded
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return [:]
-        } catch {
-            NSLog("ClipForge AssetStore 索引读取失败：\(error.localizedDescription)")
-            return nil
         }
     }
 
