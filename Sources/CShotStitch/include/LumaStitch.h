@@ -24,3 +24,7 @@ const uint8_t *luma_stitch_finish_vertical(LumaStitch *session, uint64_t generat
 
 // In-place 2x2 averaging of tightly packed premultiplied RGBA, rounding dimensions up.
 bool luma_thumbnail_halve(uint8_t *pixels, size_t length, size_t width, size_t height);
+
+// Premultiplied RGBA8 to PNG Sub-filtered straight-alpha scanlines.
+// Input and output must be disjoint. Output needs one extra byte per row.
+bool luma_png_rows(const uint8_t *input, size_t length, uint8_t *output, size_t capacity, size_t width);
