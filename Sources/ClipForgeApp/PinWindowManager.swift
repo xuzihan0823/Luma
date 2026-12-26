@@ -125,7 +125,11 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
                 return
             }
             panel.bitmap = bitmap
-            root.update(image: NSImage(cgImage: bitmap, size: panel.frame.size))
+            // Let NSImageView scale the bounded representation. A logical-size
+            // cache would allocate a second, unbounded image on large zooms.
+            let image = NSImage(cgImage: bitmap, size: .zero)
+            image.cacheMode = .never
+            root.update(image: image)
             if !panel.isVisible {
                 NSApp.activate(ignoringOtherApps: true)
                 panel.makeKeyAndOrderFront(nil)
