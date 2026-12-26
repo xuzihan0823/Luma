@@ -90,10 +90,40 @@ final class RedactionRenderer {
 
     /// Compose in document order. Only the final rasterization is split into tiles.
     func render(image: CGImage, items: [RedactionItem]) throws -> CGImage {
+        guard !items.isEmpty else { return image }
+        let current = try composite(image: image, items: items)
+        let extent = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        if image.width > safeTextureLimit || image.height > safeTextureLimit {
+            return try renderLarge(composite: current, width: image.width, height: image.height)
+        }
+        guard let result = context.createCGImage(current, from: extent) else {
+            throw RedactionRendererError.invalidImage
+        }
+        return result
+    }
+
+    /// Use the same full-image filter coordinates for every viewport, including
+    /// pixelation centers and blur samples that fall outside the visible area.
+    func render(image: CGImage, items: [RedactionItem], region: CGRect) throws -> CGImage {
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        guard !region.isEmpty, region == region.integral, bounds.contains(region) else {
+            throw RedactionRendererError.invalidImage
+        }
+        let graph = try composite(image: image, items: items)
+        let tile = CGRect(x: region.minX, y: bounds.height - region.maxY,
+                          width: region.width, height: region.height)
+        guard let result = context.createCGImage(graph, from: tile, format: .RGBA8,
+                                                 colorSpace: sRGBColorSpace, deferred: false) else {
+            throw RedactionRendererError.incompleteRedaction
+        }
+        return result
+    }
+
+    private func composite(image: CGImage, items: [RedactionItem]) throws -> CIImage {
         guard image.width > 0, image.height > 0 else {
             throw RedactionRendererError.invalidImage
         }
-        guard items.isEmpty == false else { return image }
+        guard !items.isEmpty else { return CIImage(cgImage: image) }
         guard image.height <= LongCaptureLimits.heightLimit(width: image.width) else {
             throw CaptureError.unavailable("图片超出安全渲染大小，请分段截图后再编辑。")
         }
@@ -140,13 +170,7 @@ final class RedactionRenderer {
             current = output.cropped(to: extent)
         }
 
-        if image.width > safeTextureLimit || image.height > safeTextureLimit {
-            return try renderLarge(composite: current, width: image.width, height: image.height)
-        }
-        guard let result = context.createCGImage(current, from: extent) else {
-            throw RedactionRendererError.invalidImage
-        }
-        return result
+        return current
     }
 
     /// The original is borrowed. A derivative belongs to this operation until the store copies it.
@@ -187,30 +211,43 @@ final class RedactionRenderer {
             throw RedactionRendererError.invalidImage
         }
 
-        let rendered = try render(image: image, items: document.items)
         let directory = outputDirectory ?? FileManager.default.temporaryDirectory
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         let url = directory.appendingPathComponent("redacted-\(UUID().uuidString).png")
-        guard let destination = CGImageDestinationCreateWithURL(
-            url as CFURL,
-            UTType.png.identifier as CFString,
-            1,
-            nil
-        ) else {
-            throw RedactionRendererError.unableToCreateOutput
-        }
-        CGImageDestinationAddImage(destination, rendered, nil)
-        guard CGImageDestinationFinalize(destination) else {
-            try? FileManager.default.removeItem(at: url)
-            throw RedactionRendererError.unableToCreateOutput
+        if max(image.width, image.height) > safeTextureLimit {
+            let graph = try composite(image: image, items: document.items)
+            try StreamingPNG.write(to: url, width: image.width, height: image.height, space: sRGBColorSpace) { strip, rows in
+                let bottom = image.height - rows.upperBound
+                for x in stride(from: 0, to: image.width, by: 2048) {
+                    try Task.checkCancellation()
+                    try autoreleasepool {
+                        let tile = CGRect(x: x, y: bottom, width: min(2048, image.width - x), height: rows.count)
+                        guard let part = context.createCGImage(graph, from: tile, format: .RGBA8,
+                                                               colorSpace: sRGBColorSpace, deferred: false) else {
+                            throw RedactionRendererError.incompleteRedaction
+                        }
+                        strip.draw(part, in: CGRect(x: x, y: 0, width: part.width, height: part.height))
+                    }
+                }
+            }
+        } else {
+            let rendered = try render(image: image, items: document.items)
+            guard let destination = CGImageDestinationCreateWithURL(
+                url as CFURL, UTType.png.identifier as CFString, 1, nil
+            ) else { throw RedactionRendererError.unableToCreateOutput }
+            CGImageDestinationAddImage(destination, rendered, nil)
+            guard CGImageDestinationFinalize(destination) else {
+                try? FileManager.default.removeItem(at: url)
+                throw RedactionRendererError.unableToCreateOutput
+            }
         }
 
         return CaptureAsset(
             id: UUID(),
             mode: asset.mode,
-            pixelWidth: rendered.width,
-            pixelHeight: rendered.height,
+            pixelWidth: image.width,
+            pixelHeight: image.height,
             scale: asset.scale,
             colorSpaceName: asset.colorSpaceName,
             fileURL: url,

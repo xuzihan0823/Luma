@@ -1,5 +1,6 @@
 //! C boundary for a serially owned macOS long capture. Input is borrowed for
 //! one push. Final vertical image bytes remain valid for the handle's lifetime.
+mod png;
 mod thumbnail;
 use shot_image::{Image, buffer};
 use shot_stitch::{Axis, Checkpoint, Config, Edge, Status, Stitcher};

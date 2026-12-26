@@ -5,6 +5,7 @@ import ClipForgeCore
 final class PinWindowManager: NSObject, NSWindowDelegate {
     private let resultActions: ResultActions
     private let onBlur: ((CaptureAsset) -> Void)?
+    private let loader = PinImageLoader()
     private var windows: [UUID: KeyablePinPanel] = [:]
     var activeAssetIDs: Set<UUID> { Set(windows.values.compactMap(\.assetID)) }
 
@@ -15,7 +16,7 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
     }
 
     func show(asset: CaptureAsset) {
-        guard let fileURL = asset.fileURL, let image = NSImage(contentsOf: fileURL) else {
+        guard asset.fileURL != nil else {
             resultActions.showError(title: "无法贴图", message: "截图不存在或无法读取。")
             return
         }
@@ -24,7 +25,7 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
             pixelWidth: asset.pixelWidth,
             pixelHeight: asset.pixelHeight,
             scale: asset.scale,
-            fallback: image.size
+            fallback: CGSize(width: 480, height: 320)
         )
         let screen = screenUnderMouse()
         let size = PinWindowSizing.fittedSize(
@@ -34,7 +35,6 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
         )
         guard size.width > 0, size.height > 0 else { return }
 
-        image.size = size
         let pinID = UUID()
 
         let panel = KeyablePinPanel(
@@ -82,7 +82,7 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
         panel.contentAspectRatio = size
         panel.minSize = PinWindowSizing.minimumWindowSize(for: size)
 
-        let root = PinContentView(image: image, baseSize: size)
+        let root = PinContentView(baseSize: size)
         root.actionHandler = { [weak panel] action in
             panel?.perform(action: action)
         }
@@ -98,12 +98,55 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
         panel.setFrame(CGRect(origin: origin, size: size), display: false)
         windows[pinID] = panel
 
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
-        panel.orderFrontRegardless()
-        panel.makeFirstResponder(root)
-        root.guide.attach(.image, to: root)
-        root.guide.showOnce()
+        loadImage(for: panel)
+    }
+
+    private func loadImage(for panel: KeyablePinPanel, resizing: Bool = false) {
+        guard let pinID = panel.pinID, windows[pinID] === panel, let asset = panel.asset,
+              let request = PinImageLoader.Request(asset: asset, size: panel.frame.size,
+                                                   scale: panel.backingScaleFactor),
+              panel.request != request else { return }
+        panel.loadTask?.cancel()
+        panel.request = request
+        panel.loadTask = Task { [weak self, weak panel, loader] in
+            if resizing {
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            }
+            let bitmap = await loader.load(request)
+            guard !Task.isCancelled, let self, let panel, windows[pinID] === panel,
+                  panel.request == request, let root = panel.contentView as? PinContentView else { return }
+            panel.loadTask = nil
+            guard let bitmap else {
+                panel.request = nil
+                if panel.bitmap == nil {
+                    panel.close()
+                    resultActions.showError(title: "无法贴图", message: "截图不存在或无法读取。")
+                }
+                return
+            }
+            panel.bitmap = bitmap
+            // Let NSImageView scale the bounded representation. A logical-size
+            // cache would allocate a second, unbounded image on large zooms.
+            let image = NSImage(cgImage: bitmap, size: .zero)
+            image.cacheMode = .never
+            root.update(image: image)
+            if !panel.isVisible {
+                NSApp.activate(ignoringOtherApps: true)
+                panel.makeKeyAndOrderFront(nil)
+                panel.orderFrontRegardless()
+                panel.makeFirstResponder(root)
+                root.guide.attach(.image, to: root)
+                root.guide.showOnce()
+            }
+        }
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        if let panel = notification.object as? KeyablePinPanel { loadImage(for: panel, resizing: true) }
+    }
+
+    func windowDidChangeBackingProperties(_ notification: Notification) {
+        if let panel = notification.object as? KeyablePinPanel { loadImage(for: panel, resizing: true) }
     }
 
     func close(assetID: UUID) {
@@ -120,13 +163,17 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
     }
 
     func update(assetID: UUID, with asset: CaptureAsset) {
-        guard let fileURL = asset.fileURL, let image = NSImage(contentsOf: fileURL) else { return }
+        guard asset.fileURL != nil else { return }
         for panel in windows.values where panel.assetID == assetID {
             panel.exportTask?.cancel()
             panel.exportTask = nil
             panel.assetID = asset.id
             panel.asset = asset
-            (panel.contentView as? PinContentView)?.update(image: image)
+            // Never show the previous unredacted asset while a derivative loads.
+            panel.bitmap = nil
+            panel.request = nil
+            (panel.contentView as? PinContentView)?.update(image: nil)
+            loadImage(for: panel)
         }
     }
 
@@ -134,6 +181,9 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
         guard let panel = notification.object as? KeyablePinPanel,
               let pinID = panel.pinID else { return }
         panel.exportTask?.cancel()
+        panel.loadTask?.cancel()
+        panel.bitmap = nil
+        (panel.contentView as? PinContentView)?.update(image: nil)
         (panel.contentView as? PinContentView)?.guide.dismiss()
         if windows[pinID] === panel {
             windows.removeValue(forKey: pinID)
@@ -162,6 +212,9 @@ private final class KeyablePinPanel: NSPanel {
     var pinID: UUID?
     var assetID: UUID?
     var asset: CaptureAsset?
+    var request: PinImageLoader.Request?
+    var loadTask: Task<Void, Never>?
+    var bitmap: CGImage?
     var exportTask: Task<Void, Never>?
     var actionHandler: ((PinAction) -> Void)?
 
@@ -228,7 +281,7 @@ private final class PinContentView: NSView {
     private let closeButton: FirstMouseCloseButton
     var actionHandler: ((PinAction) -> Void)?
 
-    init(image: NSImage, baseSize: CGSize) {
+    init(baseSize: CGSize) {
         self.baseSize = baseSize
         imageView = NSImageView(frame: CGRect(origin: .zero, size: baseSize))
         closeButton = FirstMouseCloseButton(frame: CGRect(x: max(4, baseSize.width - 30), y: max(4, baseSize.height - 30), width: 22, height: 22))
@@ -238,7 +291,6 @@ private final class PinContentView: NSView {
         layer?.borderWidth = 0.5
         layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
 
-        imageView.image = image
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.imageAlignment = .alignCenter
         imageView.autoresizingMask = [.width, .height]
@@ -261,7 +313,7 @@ private final class PinContentView: NSView {
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
 
-    func update(image: NSImage) {
+    func update(image: NSImage?) {
         imageView.image = image
         needsDisplay = true
     }

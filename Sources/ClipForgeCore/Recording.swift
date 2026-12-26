@@ -35,9 +35,13 @@ public struct RecordingAudioMixer {
 
     public init(mixed: Bool) { gain = mixed ? 0.5 : 1 }
 
+    public var writtenSeconds: Double { Double(cursor) / Double(Self.rate) }
+
     public mutating func append(_ samples: UnsafeBufferPointer<Float>, at seconds: Double) throws {
         let offset = seconds * Double(Self.rate)
-        guard offset.isFinite, abs(offset - Double(cursor)) < Double(Self.rate * 5) else {
+        // Bound the full packet, including its tail, to five seconds of stereo PCM.
+        guard offset.isFinite, abs(offset - Double(cursor)) < Double(Self.rate * 5),
+              offset + Double(samples.count / 2) <= Double(cursor + Self.rate * 5) else {
             throw CaptureError.unavailable("音频时间戳异常。")
         }
         let start = Int(offset.rounded())
@@ -59,17 +63,21 @@ public struct RecordingAudioMixer {
         }
     }
 
-    public mutating func drain(until seconds: Double, flush: Bool,
-                               write: (Int, [Float]) throws -> Void) rethrows {
+    /// Returns false when the sink is busy. The next call retries the first unwritten frame.
+    @discardableResult
+    public mutating func drain(until seconds: Double, flush: Bool, ready: () -> Bool = { true },
+                               write: (Int, [Float]) throws -> Void) rethrows -> Bool {
         let target = Int((seconds * Double(Self.rate)).rounded()) - (flush ? 0 : Self.rate / 8)
         while cursor < target {
             let key = cursor / Self.block
             let end = (key + 1) * Self.block
             if !flush && end > target { break }
-            if let samples = blocks.removeValue(forKey: key) {
+            guard ready() else { return false }
+            if let samples = blocks[key] {
                 let first = (cursor % Self.block) * 2
                 let last = first + (min(end, target) - cursor) * 2
                 try write(cursor, samples[first..<last].map { max(-1, min(1, $0)) })
+                blocks.removeValue(forKey: key)
             } else {
                 // Keep AAC continuous even if all enabled inputs are temporarily missing.
                 let count = (min(end, target) - cursor) * 2
@@ -78,6 +86,7 @@ public struct RecordingAudioMixer {
             cursor = min(end, target)
         }
         if flush { blocks.removeAll(keepingCapacity: true) }
+        return true
     }
 }
 

@@ -41,6 +41,37 @@ struct RecordingTests {
         #expect(throws: CaptureError.self) { try feed([0, 0], 600) }
     }
 
+    @Test func mixerRetriesTheUnwrittenBlockAfterBackpressureAndFailure() throws {
+        var mix = RecordingAudioMixer(mixed: false)
+        let samples = Array(repeating: Float(0.25), count: 960) + [-0.75, 0.5]
+        try samples.withUnsafeBufferPointer { try mix.append($0, at: 0) }
+        let end = 481 / Double(RecordingAudioMixer.rate)
+        var output = [Float]()
+        let drained = mix.drain(until: end, flush: true, ready: { output.isEmpty }) { offset, block in
+            #expect(offset == 0)
+            output += block
+        }
+        #expect(!drained)
+        #expect(output.count == 960)
+        #expect(throws: CaptureError.self) {
+            try mix.drain(until: end, flush: true) { offset, block in
+                #expect(offset == 480)
+                #expect(block == [-0.75, 0.5])
+                throw CaptureError.unavailable("模拟写入错误")
+            }
+        }
+        #expect(mix.writtenSeconds == 0.01)
+        mix.drain(until: end, flush: true) { offset, block in
+            #expect(offset == 480)
+            output += block
+        }
+        #expect(output == samples)
+        #expect(mix.writtenSeconds == end)
+        #expect(throws: CaptureError.self) {
+            try samples.withUnsafeBufferPointer { try mix.append($0, at: end + 4.999) }
+        }
+    }
+
     @Test func neverOverwriteVideo() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let file = try RecordingFile(directory: dir)

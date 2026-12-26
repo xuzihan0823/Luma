@@ -87,6 +87,7 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
     private let video: AVAssetWriterInput
     private let pixels: AVAssetWriterInputPixelBufferAdaptor
     private let audio: AVAssetWriterInput?
+    private let audioReady: (AVAssetWriterInput) -> Bool
     private let pcm = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                                     sampleRate: Double(rate), channels: 2, interleaved: true)!
     private let options: RecordingOptions
@@ -111,7 +112,9 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
     }
 
     init(url: URL, width: Int, height: Int, options: RecordingOptions,
+         audioReady: @escaping (AVAssetWriterInput) -> Bool = { $0.isReadyForMoreMediaData },
          onError: @escaping @Sendable (String) -> Void) throws {
+        self.audioReady = audioReady
         self.options = options
         self.onError = onError
         mixer = RecordingAudioMixer(mixed: options.sound == .mixed)
@@ -227,11 +230,12 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
         try drain(until: position, flush: false)
     }
 
-    private func drain(until seconds: Double, flush: Bool) throws {
-        guard let audio else { return }
+    @discardableResult
+    private func drain(until seconds: Double, flush: Bool) throws -> Bool {
+        guard let audio else { return true }
+        guard writer.status == .writing else { throw failure }
         let format = pcm.formatDescription
-        try mixer.drain(until: seconds, flush: flush) { frame, samples in
-            guard audio.isReadyForMoreMediaData else { throw CaptureError.unavailable("音频编码速度不足。") }
+        let drained = try mixer.drain(until: seconds, flush: flush, ready: { audioReady(audio) }) { frame, samples in
             var block: CMBlockBuffer?
             let bytes = samples.count * MemoryLayout<Float>.stride
             let invalid = CaptureError.unavailable("无法写入录制音频。")
@@ -250,6 +254,14 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
                     presentationTimeStamp: pts, packetDescriptions: nil, sampleBufferOut: &buffer) == noErr,
                   let buffer, audio.append(buffer) else { throw invalid }
         }
+        if !drained {
+            guard writer.status == .writing else { throw failure }
+            // Regular samples and ticks retry without blocking video capture.
+            if !flush, seconds - mixer.writtenSeconds >= 2 {
+                throw CaptureError.unavailable("音频编码持续积压，已停止录制。")
+            }
+        }
+        return drained
     }
 
     func tick(at host: Double? = nil) async -> Status {
@@ -294,6 +306,7 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
     func pause(at host: Double) async throws -> Double {
         try await withCheckedThrowingContinuation { reply in
             queue.async { [self] in
+                guard active else { reply.resume(returning: timeline.completed); return }
                 active = false
                 microphonePeak = 0
                 timeline.pause(at: host)
@@ -306,14 +319,32 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
                     if let lastImage, video.isReadyForMoreMediaData {
                         try write(lastImage, seconds: timeline.completed)
                     }
-                    try drain(until: timeline.completed, flush: true)
-                    reply.resume(returning: timeline.completed)
+                    flushAudio(deadline: .now() + .seconds(1), reply: reply)
                 } catch { reply.resume(throwing: error) }
             }
         }
     }
 
-    func finish() async throws {
+    // Capture callbacks stop on pause. Retry on the writer queue until the last
+    // partial block is accepted, or let the coordinator save the usable portion.
+    private func flushAudio(deadline: DispatchTime, reply: CheckedContinuation<Double, Error>) {
+        do {
+            if try drain(until: timeline.completed, flush: true) {
+                reply.resume(returning: timeline.completed)
+            } else if .now() >= deadline {
+                reply.resume(throwing: CaptureError.unavailable("等待音频编码超时，末尾音频可能不完整。"))
+            } else {
+                queue.asyncAfter(deadline: .now() + .milliseconds(10)) { [self] in
+                    flushAudio(deadline: deadline, reply: reply)
+                }
+            }
+        } catch { reply.resume(throwing: error) }
+    }
+
+    func finish(at host: Double = RecordingWriter.now) async throws {
+        // Normally the session already paused. A direct stop must drain too.
+        do { _ = try await pause(at: host) }
+        catch { queue.async { [self] in fail(error) } }
         try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
             queue.async { [self] in
                 guard lastTime.isValid else {

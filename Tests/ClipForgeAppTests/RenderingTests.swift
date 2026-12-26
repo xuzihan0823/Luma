@@ -289,3 +289,75 @@ func verticalImageLifetime() async throws {
     #expect(output.height == expected.height)
     #expect((output.dataProvider?.data as Data?) == (expected.dataProvider?.data as Data?))
 }
+
+@Test("Streamed PNG preserves straight alpha, top-down order, and the last partial strip")
+func streamedRows() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+    try StreamingPNG.write(to: url, width: 5, height: 2051, space: space) { strip, rows in
+        strip.setFillColor(red: 1, green: 0, blue: 0, alpha: 0.5)
+        strip.fill(CGRect(x: 0, y: 0, width: 5, height: rows.count))
+        strip.setFillColor(red: 0, green: 1, blue: 0, alpha: 1)
+        strip.fill(CGRect(x: 0, y: rows.count - 1, width: 5, height: 1))
+    }
+    let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    #expect(image.width == 5 && image.height == 2051)
+    for y in [0, 1024, 2048] {
+        #expect(try pixel(image, x: 4, y: y) == [0, 255, 0, 255])
+    }
+    for y in [1023, 2047, 2050] {
+        let value = try pixel(image, x: 4, y: y)
+        #expect(value[0] == value[3] && (127...128).contains(value[3]))
+    }
+}
+
+@Test("A failed strip removes only the temporary PNG created by this operation")
+func streamedCancellation() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+    #expect(throws: CancellationError.self) {
+        try StreamingPNG.write(to: url, width: 3, height: 4096, space: space) { _, rows in
+            if rows.lowerBound > 0 { throw CancellationError() }
+        }
+    }
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    let original = Data([1, 2, 3])
+    try original.write(to: url)
+    #expect(throws: RedactionRendererError.self) {
+        try StreamingPNG.write(to: url, width: 3, height: 5, space: space) { _, _ in }
+    }
+    #expect(try Data(contentsOf: url) == original)
+}
+
+@Test("Streaming keeps brush masks across both horizontal tiles and vertical strips",
+      arguments: [[128, 10241], [10241, 128]])
+func streamedMaskSeams(size: [Int]) throws {
+    let w = size[0], h = size[1]
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("base.png")
+    let ctx = try canvas(w, h)
+    ctx.setFillColor(CGColor.white)
+    ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+    let dst = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+    CGImageDestinationAddImage(dst, try #require(ctx.makeImage()), nil)
+    try #require(CGImageDestinationFinalize(dst))
+    let vertical = w < h
+    let points: [NormalizedPoint] = vertical ? [.init(x: 0.5, y: 0.15), .init(x: 0.5, y: 0.25)]
+                                           : [.init(x: 0.15, y: 0.5), .init(x: 0.25, y: 0.5)]
+    let item = RedactionItem(geometry: .stroke(points: points, normalizedWidth: 0.2), style: .solid(.black))
+    let input = CaptureAsset(mode: .longCapture, pixelWidth: w, pixelHeight: h, scale: 1, fileURL: url)
+    let output = try RedactionRenderer().render(asset: input, document: .init(items: [item]), outputDirectory: root)
+    let file = try #require(output.fileURL)
+    let source = try #require(CGImageSourceCreateWithURL(file as CFURL, nil))
+    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    for n in 2047...2049 {
+        let value = try pixel(image, x: vertical ? 64 : n, y: vertical ? n : 64)
+        #expect(value[0] < 30 && value[3] == 255)
+    }
+    #expect(try pixel(image, x: w - 1, y: h - 1)[0] > 245)
+}

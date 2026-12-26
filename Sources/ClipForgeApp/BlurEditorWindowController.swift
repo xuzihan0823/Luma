@@ -1,6 +1,5 @@
 import AppKit
 import CoreGraphics
-import ImageIO
 import SwiftUI
 import ClipForgeCore
 
@@ -100,9 +99,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
         detectionTask?.cancel()
         copyFeedbackTask?.cancel()
 
-        guard let url = asset.fileURL,
-               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        guard let url = asset.fileURL else {
             close()
             showError(title: "无法编辑截图", message: "截图不存在或无法读取。")
             return
@@ -112,13 +109,14 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
             pixelWidth: asset.pixelWidth,
             pixelHeight: asset.pixelHeight,
             scale: asset.scale,
-            fallback: CGSize(width: cgImage.width, height: cgImage.height)
+            fallback: CGSize(width: 640, height: 480)
         )
 
-        viewModel.load(
-            fullCGImage: cgImage,
-            logicalSize: logicalSize
-        )
+        viewModel.load(url: url) { [weak self] in
+            guard let self else { return }
+            close()
+            showError(title: "无法编辑截图", message: "截图不存在或无法读取。")
+        }
 
         let windowSize = fittedWindowSize(logicalImageSize: logicalSize)
         let panel = makePanelIfNeeded(initialSize: windowSize)
@@ -138,11 +136,13 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
             panel.animator().alphaValue = 1
         }
 
-        let capturedCG = cgImage
+        let initialPreview = viewModel.previewTask
         viewModel.isDetecting = true
         detectionTask = Task { @MainActor [weak self] in
+            await initialPreview?.value
+            guard !Task.isCancelled, self?.viewModel.originalPreviewImage != nil else { return }
             do {
-                let result = try await SmartRedactionDetector().detect(image: capturedCG, fileURL: url)
+                let result = try await BlurPreviewDecoder.detect(url)
                 guard !Task.isCancelled, let self else { return }
                 self.viewModel.applyDetectionResult(result)
             } catch {
@@ -189,7 +189,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
         detectionTask?.cancel()
         copyFeedbackTask?.cancel()
         exportTask?.cancel()
-        if panel != nil { RedactionRenderer.shared.releaseCaches() }
+        viewModel.releasePreview()
         let notify = onClose
         onClose = nil
         notify?(self)
@@ -201,15 +201,19 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
 
     private func export(_ action: ExportAction) {
         guard let asset, !viewModel.isExporting else { return }
-        guard viewModel.renderedPreviewImage != nil else {
-            showError(title: "无法导出", message: "遮蔽预览失败，请撤销或调整遮蔽后重试。")
-            return
-        }
+        let preview = viewModel.previewTask
         viewModel.isExporting = true
         let document = viewModel.document
         exportTask = Task { [weak self] in
             guard let self else { return }
             defer { viewModel.isExporting = false }
+            // A shortcut immediately after a stroke must export that stroke.
+            await preview?.value
+            guard !Task.isCancelled else { return }
+            guard viewModel.renderedPreviewImage != nil, viewModel.document.items == document.items else {
+                showError(title: "无法导出", message: "遮蔽预览失败，请撤销或调整遮蔽后重试。")
+                return
+            }
             do {
                 switch action {
                 case .copy, .save:
@@ -465,12 +469,23 @@ final class BlurEditorViewModel: ObservableObject {
     @Published var selectedItemID: UUID?
     @Published var document = RedactionDocument()
     @Published var smartTargets: [SmartRedactionTarget] = []
-    @Published var originalPreviewImage: NSImage?
-    @Published var renderedPreviewImage: NSImage?
+    // Keep actual preview pixels. An NSImage sized to the full document can
+    // synthesize a full Retina representation when AppKit requests its cache.
+    @Published private(set) var originalPreviewImage: CGImage?
+    @Published private(set) var renderedPreviewImage: CGImage?
     @Published var justCopied: Bool = false
 
-    private var previewBaseCG: CGImage?
-    private var logicalImageSize: CGSize = .zero
+    @Published private(set) var isLoadingPreview = false
+    @Published private(set) var isRenderingPreview = false
+    @Published private(set) var detail: BlurPreviewRenderer.Detail?
+    private(set) var previewTask: Task<Void, Never>?
+    private(set) var detailTask: Task<Void, Never>?
+    private(set) var previewSession = UUID()
+    private let decoder = BlurPreviewDecoder()
+    private var renderer = BlurPreviewRenderer()
+    private var previewURL: URL?
+    private(set) var sourceSize = CGSize.zero
+    private var requestedRegion: BlurPreviewRegion?
     private var preSliderDragDocument: RedactionDocument?
     private var isSyncingSelectionUI = false
 
@@ -535,7 +550,8 @@ final class BlurEditorViewModel: ObservableObject {
         document.items.contains { $0.source == .smartFace }
     }
 
-    func load(fullCGImage: CGImage, logicalSize: CGSize) {
+    func load(url: URL, onFailure: @escaping () -> Void) {
+        releasePreview()
         let saved = RedactionSettings.load()
         isSyncingSelectionUI = true
         styleKind = BlurStyleKind(style: saved.recentStyle)
@@ -558,13 +574,73 @@ final class BlurEditorViewModel: ObservableObject {
         smartTargets = []
         detectionError = nil
 
-        let base = RedactionRenderer.shared.makePreviewBaseImage(from: fullCGImage, maxEdge: 1800)
-        previewBaseCG = base
-        logicalImageSize = logicalSize
+        preSliderDragDocument = nil
+        previewURL = url
+        isLoadingPreview = true
+        previewTask = Task { [weak self, decoder] in
+            do {
+                let thumbnail = try await decoder.load(url)
+                guard !Task.isCancelled, let self else { return }
+                sourceSize = thumbnail.sourceSize
+                originalPreviewImage = thumbnail.image
+                renderedPreviewImage = thumbnail.image
+                isLoadingPreview = false
+                previewTask = nil
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                isLoadingPreview = false
+                previewTask = nil
+                onFailure()
+            }
+        }
+    }
 
-        let originalNS = NSImage(cgImage: base, size: logicalSize)
-        originalPreviewImage = originalNS
-        renderedPreviewImage = originalNS
+    func releasePreview() {
+        previewSession = UUID()
+        previewTask?.cancel()
+        previewTask = nil
+        resetDetail()
+        previewURL = nil
+        sourceSize = .zero
+        originalPreviewImage = nil
+        renderedPreviewImage = nil
+        renderer = BlurPreviewRenderer()
+        isLoadingPreview = false
+        isRenderingPreview = false
+    }
+
+    private func resetDetail() {
+        detailTask?.cancel()
+        detailTask = nil
+        requestedRegion = nil
+        detail = nil
+    }
+
+    func requestDetail(imageRect: CGRect, viewport: CGRect, backingScale: CGFloat) {
+        guard let previewURL, renderedPreviewImage != nil, !isComparingOriginal else { return }
+        let region = BlurPreviewRegion(imageRect: imageRect, viewport: viewport, backingScale: backingScale,
+                                       source: sourceSize)
+        guard requestedRegion != region else { return }
+        detailTask?.cancel()
+        requestedRegion = region
+        let items = document.items
+        detailTask = Task { [weak self, decoder, renderer] in
+            guard !Task.isCancelled else { return }
+            guard let region else {
+                self?.detail = nil
+                return
+            }
+            do {
+                try await Task.sleep(for: .milliseconds(140))
+                let thumbnail = try await decoder.load(previewURL, maxEdge: region.maxEdge)
+                let tile = try await renderer.detail(thumbnail.image, region: region, items: items)
+                guard !Task.isCancelled else { return }
+                self?.detail = tile
+            } catch {
+                // Keep the already masked base if higher resolution is unavailable.
+                if !Task.isCancelled { self?.detail = nil }
+            }
+        }
     }
 
     func applyDetectionResult(_ result: SmartRedactionDetectionResult) {
@@ -865,20 +941,34 @@ final class BlurEditorViewModel: ObservableObject {
 
     private func commitDocument(_ newDoc: RedactionDocument) {
         document = newDoc
-        refreshPreview()
-    }
-
-    private func refreshPreview() {
-        guard let base = previewBaseCG else { return }
-        if document.items.isEmpty {
+        guard let base = originalPreviewImage else { return }
+        resetDetail()
+        previewTask?.cancel()
+        previewTask = nil
+        let items = newDoc.items
+        if items.isEmpty {
+            isRenderingPreview = false
             renderedPreviewImage = originalPreviewImage
             return
         }
-        renderedPreviewImage = RedactionRenderer.shared.renderPreview(
-            baseImage: base,
-            items: document.items,
-            logicalSize: logicalImageSize
-        )
+        // Invalid until this exact document has rendered. The canvas draws
+        // opaque temporary masks while rapid edits coalesce into the last one.
+        isRenderingPreview = true
+        renderedPreviewImage = nil
+        previewTask = Task { [weak self, renderer] in
+            do {
+                try await Task.sleep(for: .milliseconds(35))
+                let rendered = try await renderer.render(base, items: items)
+                guard !Task.isCancelled, let self else { return }
+                renderedPreviewImage = rendered
+                isRenderingPreview = false
+                previewTask = nil
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                isRenderingPreview = false
+                previewTask = nil
+            }
+        }
     }
 }
 
@@ -901,7 +991,9 @@ private struct BlurEditorRootView: View {
                 recognitionBar
                     .guideTarget(.recognition, in: viewModel.guide)
 
-                if viewModel.renderedPreviewImage == nil {
+                if viewModel.isLoadingPreview {
+                    ProgressView("正在载入截图…").frame(maxHeight: .infinity)
+                } else if !viewModel.isRenderingPreview && viewModel.renderedPreviewImage == nil {
                     Text("遮蔽预览失败，已阻止导出。请撤销后重试。")
                         .padding(8).background(.regularMaterial, in: Capsule())
                 }
@@ -984,7 +1076,7 @@ private struct BlurEditorRootView: View {
             }
         }
         .overlay {
-            if viewModel.isComparingOriginal && viewModel.renderedPreviewImage != nil {
+            if viewModel.isComparingOriginal && viewModel.originalPreviewImage != nil {
                 compareOriginalPill
                     .transition(.scale(scale: 0.92).combined(with: .opacity))
             }
@@ -1368,7 +1460,7 @@ private final class BlurEditorCanvasView: NSView {
         case createRect(start: CGPoint, current: CGPoint)
         case moveRect(itemID: UUID, startPoint: CGPoint, initialRect: ClipForgeCore.NormalizedRect, baseDoc: RedactionDocument)
         case resizeRect(itemID: UUID, handle: CornerHandle, initialRect: ClipForgeCore.NormalizedRect, baseDoc: RedactionDocument)
-        case brushStroke(points: [NormalizedPoint])
+        case brushStroke
     }
 
     private enum CornerHandle: CaseIterable {
@@ -1376,19 +1468,35 @@ private final class BlurEditorCanvasView: NSView {
     }
 
     private var dragMode: DragMode = .none
+    // Keep a single mutable buffer while dragging. Extracting an associated
+    // array from DragMode before appending would copy every point on each move.
+    private var strokePoints: [NormalizedPoint] = []
     private var hoveredTarget: SmartRedactionTarget?
     private var panOffset: CGPoint = .zero
     private var lastZoomScale: CGFloat = 1.0
+    private var previewSession: UUID?
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     func syncFromViewModel() {
+        if previewSession != viewModel?.previewSession {
+            previewSession = viewModel?.previewSession
+            dragMode = .none
+            strokePoints = []
+            panOffset = .zero
+            hoveredTarget = nil
+        }
         let currentZoom = viewModel?.zoomScale ?? 1.0
         if currentZoom <= 1.0 && lastZoomScale > 1.0 {
             panOffset = .zero
         }
         lastZoomScale = currentZoom
+        needsDisplay = true
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
         needsDisplay = true
     }
 
@@ -1404,13 +1512,14 @@ private final class BlurEditorCanvasView: NSView {
 
     // MARK: - Coordinate Mapping
 
-    private var displayImage: NSImage? {
+    private var displayImage: CGImage? {
         guard let vm = viewModel else { return nil }
-        return vm.isComparingOriginal ? vm.originalPreviewImage : vm.renderedPreviewImage
+        if vm.isComparingOriginal || vm.isRenderingPreview { return vm.originalPreviewImage }
+        return vm.renderedPreviewImage
     }
 
     private var imageRect: CGRect {
-        guard let image = displayImage, image.size.width > 0, image.size.height > 0 else {
+        guard displayImage != nil, let size = viewModel?.sourceSize, size.width > 0, size.height > 0 else {
             return .zero
         }
         // Leave breathing room for the floating Liquid Glass header and footer at 100% fit,
@@ -1425,10 +1534,10 @@ private final class BlurEditorCanvasView: NSView {
             height: max(1, bounds.height - topInset - bottomInset)
         )
 
-        let fitScale = min(safeRect.width / image.size.width, safeRect.height / image.size.height)
+        let fitScale = min(safeRect.width / size.width, safeRect.height / size.height)
         let zoom = viewModel?.zoomScale ?? 1.0
-        let finalW = image.size.width * fitScale * zoom
-        let finalH = image.size.height * fitScale * zoom
+        let finalW = size.width * fitScale * zoom
+        let finalH = size.height * fitScale * zoom
         return CGRect(
             x: safeRect.midX - finalW / 2 + panOffset.x,
             y: safeRect.midY - finalH / 2 + panOffset.y,
@@ -1488,7 +1597,7 @@ private final class BlurEditorCanvasView: NSView {
     // MARK: - Drawing
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let vm = viewModel, let image = displayImage else { return }
+        guard let vm = viewModel, let image = displayImage, let context = NSGraphicsContext.current?.cgContext else { return }
         let imgRect = imageRect
         guard imgRect.width > 0, imgRect.height > 0 else { return }
 
@@ -1504,7 +1613,19 @@ private final class BlurEditorCanvasView: NSView {
         NSGraphicsContext.restoreGraphicsState()
 
         // Draw live WYSIWYG blurred image (or original when holding Space)
-        image.draw(in: imgRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        context.draw(image, in: imgRect)
+
+        if !vm.isComparingOriginal {
+            if vm.isRenderingPreview {
+                BlurPendingMask.draw(vm.document.items, in: imgRect, context: context)
+            } else {
+                vm.requestDetail(imageRect: imgRect, viewport: visibleRect,
+                                 backingScale: window?.backingScaleFactor ?? 1)
+                if let tile = vm.detail {
+                    context.draw(tile.image, in: viewRect(for: tile.bounds, in: imgRect))
+                }
+            }
+        }
 
         // Subtle outer border
         NSColor.separatorColor.withAlphaComponent(0.4).setStroke()
@@ -1575,7 +1696,8 @@ private final class BlurEditorCanvasView: NSView {
                 path.stroke()
             }
 
-        case let .brushStroke(points):
+        case .brushStroke:
+            let points = strokePoints
             guard points.isEmpty == false else { break }
             let lineWidth = max(3, CGFloat(vm.brushWidth) * min(imgRect.width, imgRect.height))
             let path = NSBezierPath()
@@ -1781,7 +1903,8 @@ private final class BlurEditorCanvasView: NSView {
         if vm.tool == .brush {
             guard imgRect.contains(pt) else { return }
             let norm = normalizedPoint(for: pt, in: imgRect)
-            dragMode = .brushStroke(points: [norm])
+            strokePoints = [norm]
+            dragMode = .brushStroke
             needsDisplay = true
             return
         }
@@ -1873,24 +1996,17 @@ private final class BlurEditorCanvasView: NSView {
             vm.updateRectGeometry(id: itemID, to: resized, baseDocument: baseDoc)
             needsDisplay = true
 
-        case var .brushStroke(points):
+        case .brushStroke:
             let clamped = CGPoint(
                 x: min(max(imgRect.minX, pt.x), imgRect.maxX),
                 y: min(max(imgRect.minY, pt.y), imgRect.maxY)
             )
-            let norm = normalizedPoint(for: clamped, in: imgRect)
-            if let last = points.last {
+            if let last = strokePoints.last {
                 let lastView = viewPoint(for: last, in: imgRect)
-                if hypot(clamped.x - lastView.x, clamped.y - lastView.y) >= 2.0 {
-                    points.append(norm)
-                    dragMode = .brushStroke(points: points)
-                    needsDisplay = true
-                }
-            } else {
-                points.append(norm)
-                dragMode = .brushStroke(points: points)
-                needsDisplay = true
+                guard hypot(clamped.x - lastView.x, clamped.y - lastView.y) >= 2.0 else { return }
             }
+            strokePoints.append(normalizedPoint(for: clamped, in: imgRect))
+            needsDisplay = true
 
         case .none:
             break
@@ -1932,8 +2048,9 @@ private final class BlurEditorCanvasView: NSView {
                 }
             }
 
-        case let .brushStroke(points):
-            vm.addBrushStroke(points)
+        case .brushStroke:
+            vm.addBrushStroke(strokePoints)
+            strokePoints = []
 
         case .moveRect, .resizeRect:
             updateCursor(for: pt, in: imgRect)
