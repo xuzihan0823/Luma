@@ -7,6 +7,7 @@
     <img src="https://img.shields.io/badge/macOS-14%2B-168aad?style=flat-square&amp;logo=apple&amp;labelColor=4a5054" alt="macOS 14 or later" />
     <img src="https://img.shields.io/badge/Swift-6-f05138?style=flat-square&amp;logo=swift&amp;logoColor=white&amp;labelColor=4a5054" alt="Swift 6" />
     <a href="Rust/README.md"><img src="https://img.shields.io/badge/Rust-shot--stitch-c76b42?style=flat-square&amp;logo=rust&amp;labelColor=4a5054" alt="Rust stitching engine" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.1-b54255?style=flat-square&amp;labelColor=4a5054" alt="License: MITNC-1.1" /></a>
   </p>
   <p>
     <a href="#installation">Installation</a> · <a href="#quick-start">Quick start</a> · <a href="#user-guide">User guide</a> · <a href="#development-and-testing">Development and testing</a>
@@ -138,7 +139,7 @@ swift test
 
 Thanks to the authors and contributors of [Mark Shot](https://github.com/jswysnemc/mark-shot). Luma’s scrolling capture engine uses its `shot-stitch` and `shot-image` libraries under the [MIT license](Rust/vendor/LICENSE-MIT). The [integration notes (Chinese)](Rust/README.md) document the upstream version and local changes.
 
-Luma itself has no project-wide license yet.
+Luma’s own code and documentation are available under [MITNC-1.1 (MIT + No Capture)](LICENSE). This source-available license permits commercial use subject to its terms. Section 2 defines which parties are excluded. Third-party components retain their original licenses.
 
 ## Links
 

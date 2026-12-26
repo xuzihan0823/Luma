@@ -7,6 +7,7 @@
     <img src="https://img.shields.io/badge/macOS-14%2B-168aad?style=flat-square&amp;logo=apple&amp;labelColor=4a5054" alt="macOS 14 及以上" />
     <img src="https://img.shields.io/badge/Swift-6-f05138?style=flat-square&amp;logo=swift&amp;logoColor=white&amp;labelColor=4a5054" alt="Swift 6" />
     <a href="Rust/README.md"><img src="https://img.shields.io/badge/Rust-shot--stitch-c76b42?style=flat-square&amp;logo=rust&amp;labelColor=4a5054" alt="Rust 长截图引擎" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.1-b54255?style=flat-square&amp;labelColor=4a5054" alt="许可证 MITNC-1.1" /></a>
   </p>
   <p>
     <a href="#安装">安装</a> · <a href="#快速开始">快速开始</a> · <a href="#使用指南">使用指南</a> · <a href="#开发与测试">开发与测试</a>
@@ -136,7 +137,7 @@ swift test
 
 Luma 的长截图引擎基于 [Mark Shot](https://github.com/jswysnemc/mark-shot) 的 `shot-stitch` 和 `shot-image`，感谢上游作者和贡献者。这两个库按 [MIT 许可证](Rust/vendor/LICENSE-MIT) 使用。上游版本和本地改动见[集成说明](Rust/README.md)。
 
-Luma 项目本身尚未指定许可证。
+Luma 自有代码和文档采用 [MITNC-1.1（MIT + No Capture）](LICENSE) 源码可用许可证。符合条款的使用者可将其用于商业用途，排除对象见许可证第 2 条。第三方组件保留各自的原有许可。
 
 ## 友情链接
 

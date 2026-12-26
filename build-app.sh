@@ -23,6 +23,7 @@ cp "$ROOT/Packaging/Info.plist" "$APP/Contents/Info.plist"
 if [[ -f "$ROOT/Packaging/AppIcon.icns" ]]; then
   cp "$ROOT/Packaging/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi
+cp "$ROOT/LICENSE" "$APP/Contents/Resources/Luma-LICENSE.txt"
 cp "$ROOT/Rust/vendor/LICENSE-MIT" "$APP/Contents/Resources/Mark-Shot-LICENSE-MIT.txt"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 chmod +x "$APP/Contents/MacOS/ClipForge"
