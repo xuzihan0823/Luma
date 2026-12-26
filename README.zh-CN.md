@@ -137,3 +137,7 @@ swift test
 Luma 的长截图引擎基于 [Mark Shot](https://github.com/jswysnemc/mark-shot) 的 `shot-stitch` 和 `shot-image`，感谢上游作者和贡献者。这两个库按 [MIT 许可证](Rust/vendor/LICENSE-MIT) 使用。上游版本和本地改动见[集成说明](Rust/README.md)。
 
 Luma 项目本身尚未指定许可证。
+
+## 友情链接
+
+- [LINUX DO](https://linux.do/)
