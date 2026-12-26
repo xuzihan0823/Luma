@@ -11,6 +11,7 @@ final class RecordingSettings: ObservableObject {
 
     private static let optionsKey = "ClipForge.recordingOptions"
     private static let folderKey = "ClipForge.recordingFolder"
+    private static let pendingKey = "ClipForge.unfinishedRecordings"
 
     private let defaults: UserDefaults
 
@@ -30,6 +31,17 @@ final class RecordingSettings: ObservableObject {
         } else {
             folder = Self.defaultFolder
         }
+    }
+
+    // Remember exact temporary paths in case the save location changes mid-recording.
+    var pendingRecordings: [URL] {
+        (defaults.stringArray(forKey: Self.pendingKey) ?? []).map { URL(fileURLWithPath: $0, isDirectory: false) }
+    }
+
+    func setPending(_ url: URL, _ pending: Bool) {
+        var paths = Set(defaults.stringArray(forKey: Self.pendingKey) ?? [])
+        if pending { paths.insert(url.path) } else { paths.remove(url.path) }
+        defaults.set(Array(paths), forKey: Self.pendingKey)
     }
 
     var isDefaultFolder: Bool {

@@ -141,6 +141,7 @@ private actor LegacyMicrophone {
 @MainActor
 final class RecordingSession: NSObject, SCStreamDelegate {
     let file: RecordingFile
+    private let recordingLock: FileHandle?
     let writer: RecordingWriter
     let target: RecordingTarget
     private let options: RecordingOptions
@@ -157,11 +158,11 @@ final class RecordingSession: NSObject, SCStreamDelegate {
         self.onFailure = onFailure
         let width = config.width, height = config.height
         size = CGSize(width: width, height: height)
-        (file, writer) = try await Task.detached(priority: .userInitiated) {
+        (file, writer, recordingLock) = try await Task.detached(priority: .userInitiated) {
             let file = try RecordingFile(directory: folder)
             let writer = try RecordingWriter(url: file.temporary, width: width, height: height,
                 options: options) { message in Task { @MainActor in onFailure(message) } }
-            return (file, writer)
+            return (file, writer, file.holdForRecording())
         }.value
         super.init()
     }

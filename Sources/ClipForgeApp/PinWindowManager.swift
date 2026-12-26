@@ -49,10 +49,16 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
         panel.actionHandler = { [weak self, weak panel] action in
             guard let self, let panel, let currentAsset = panel.asset else { return }
             switch action {
-            case .copy:
-                _ = self.resultActions.copyImage(asset: currentAsset)
-            case .save:
-                self.resultActions.saveImage(asset: currentAsset)
+            case .copy, .save:
+                guard panel.exportTask == nil else { return }
+                panel.exportTask = Task { [weak panel, resultActions = self.resultActions] in
+                    if action == .copy {
+                        await resultActions.copyImage(asset: currentAsset)
+                    } else {
+                        await resultActions.saveImage(asset: currentAsset)
+                    }
+                    if !Task.isCancelled { panel?.exportTask = nil }
+                }
             case .ocr:
                 self.resultActions.recognizeText(asset: currentAsset)
             case .translate:
@@ -116,6 +122,8 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
     func update(assetID: UUID, with asset: CaptureAsset) {
         guard let fileURL = asset.fileURL, let image = NSImage(contentsOf: fileURL) else { return }
         for panel in windows.values where panel.assetID == assetID {
+            panel.exportTask?.cancel()
+            panel.exportTask = nil
             panel.assetID = asset.id
             panel.asset = asset
             (panel.contentView as? PinContentView)?.update(image: image)
@@ -125,6 +133,7 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let panel = notification.object as? KeyablePinPanel,
               let pinID = panel.pinID else { return }
+        panel.exportTask?.cancel()
         (panel.contentView as? PinContentView)?.guide.dismiss()
         if windows[pinID] === panel {
             windows.removeValue(forKey: pinID)
@@ -153,6 +162,7 @@ private final class KeyablePinPanel: NSPanel {
     var pinID: UUID?
     var assetID: UUID?
     var asset: CaptureAsset?
+    var exportTask: Task<Void, Never>?
     var actionHandler: ((PinAction) -> Void)?
 
     override var canBecomeKey: Bool { true }

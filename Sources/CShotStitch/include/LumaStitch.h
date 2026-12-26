@@ -21,3 +21,6 @@ bool luma_stitch_render(LumaStitch *session, uint64_t generation,
 // bytes are immutable until destroy. Further pushes are rejected.
 const uint8_t *luma_stitch_finish_vertical(LumaStitch *session, uint64_t generation,
                                           int32_t width, int32_t height);
+
+// In-place 2x2 averaging of tightly packed premultiplied RGBA, rounding dimensions up.
+bool luma_thumbnail_halve(uint8_t *pixels, size_t length, size_t width, size_t height);

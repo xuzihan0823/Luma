@@ -184,6 +184,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             }
         }
 
+        recording.checkForInterruptedRecordings()
         Task {
             await ScreenCaptureProvider.warmUpDisplayFilterCache()
         }
@@ -214,6 +215,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         menu.addItem(withTitle: "屏幕录制…", action: #selector(showRecording), keyEquivalent: "")
         menu.addItem(withTitle: "暂停录制", action: #selector(pauseRecording), keyEquivalent: "")
         menu.addItem(withTitle: "停止并保存录制", action: #selector(stopRecording), keyEquivalent: "")
+        menu.addItem(withTitle: "恢复未完成的录屏…", action: #selector(recoverRecording), keyEquivalent: "")
         menu.addItem(shortcutWarning)
         menu.addItem(withTitle: "截图历史…", action: #selector(showHistoryPanel), keyEquivalent: "")
         menu.addItem(NSMenuItem(title: "使用引导…", action: #selector(startGuide), keyEquivalent: ""))
@@ -274,6 +276,8 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             switch item.action {
             case #selector(showRecording):
                 item.title = recording.busy ? "显示录制控制条" : "屏幕录制…"
+            case #selector(recoverRecording):
+                item.isHidden = recording.busy
             case #selector(pauseRecording):
                 item.isHidden = !recording.canToggle
                 item.title = recording.phase == .paused ? "继续录制" : "暂停录制"
@@ -330,6 +334,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     }
 
     @objc private func pauseRecording() { recording.togglePause() }
+    @objc private func recoverRecording() { recording.showRecordingRecovery() }
     @objc private func stopRecording() { recording.stop() }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -369,10 +374,20 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         }
         let action = command == .longCapture ? pendingLongCaptureAction : .preview
         pendingLongCaptureAction = .preview
+        // The history view can generate a missing thumbnail on demand. Let a first
+        // OCR request finish before starting any speculative PNG decoding.
+        Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, let store = self.assetStore, !Task.isCancelled else { return }
+            await self.resultActions.ocrTask?.value
+            await self.resultActions.translationPreparationTask?.value
+            guard !Task.isCancelled, !self.recording.busy else { return }
+            _ = await HistoryThumbnailCache.shared.image(for: asset, store: store)
+        }
         switch action {
         case .preview: resultToolbar.show(asset: asset, onboarding: guided && guideStep == .selecting)
-        case .copy: resultActions.copyImage(asset: asset)
-        case .save: resultActions.saveImage(asset: asset)
+        case .copy: await resultActions.copyImage(asset: asset)
+        case .save: await resultActions.saveImage(asset: asset)
         case .pin: pinWindowManager.show(asset: asset)
         case .ocr: resultActions.recognizeText(asset: asset)
         case .translate: resultActions.translateImage(asset: asset)
@@ -390,7 +405,7 @@ final class ClipForgeAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
 
     // A manual deletion explicitly targets the history selection. All other uses stay protected.
     private var assetsInUse: Set<UUID> {
-        var active = pinWindowManager.activeAssetIDs.union(resultActions.activeTextAssets)
+        var active = pinWindowManager.activeAssetIDs.union(resultActions.activeTextAssets).union(resultActions.activeExportAssets)
         if let id = blurEditor?.activeAssetID { active.insert(id) }
         if let id = resultToolbar.activeAssetID { active.insert(id) }
         return active

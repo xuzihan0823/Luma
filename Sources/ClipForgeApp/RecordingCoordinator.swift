@@ -11,6 +11,7 @@ final class RecordingCoordinator: ObservableObject {
     @Published private(set) var activeMicEnabled = false
     @Published private(set) var microphoneLevel: Float = 0
     @Published private(set) var audioWarning: String?
+    @Published private(set) var diskWarning: String?
     @Published var mode = RecordingMode.region
     @Published var displayID = CGMainDisplayID()
 
@@ -26,10 +27,12 @@ final class RecordingCoordinator: ObservableObject {
     var busy: Bool { phase != .idle }
     var canToggle: Bool { phase == .recording || phase == .paused }
     var canStop: Bool { canToggle || phase == .countdown || phase == .starting || phase == .pausing }
+    private lazy var recovery = RecordingRecoveryController(settings: settings) { [weak self] in self?.busy == false }
     private var setup: GlassPanelWindow?
     private var hud: NSPanel?
     private var session: RecordingSession?
     private var timer: Task<Void, Never>?
+    private var diskMonitor: Task<Void, Never>?
     private var preparation: Task<Void, Never>?
     private var generation = UUID()
     private var stopRequested = false
@@ -48,6 +51,10 @@ final class RecordingCoordinator: ObservableObject {
         self.activity = activity
         self.onOpenSettings = onOpenSettings
     }
+
+    func checkForInterruptedRecordings() { recovery.scan(automatic: true) }
+
+    func showRecordingRecovery() { recovery.scan(automatic: false) }
 
     func show() {
         if busy {
@@ -102,6 +109,7 @@ final class RecordingCoordinator: ObservableObject {
 
     func begin() {
         guard !busy else { return }
+        recovery.dismiss()
         dismissSetup()
         guard CGPreflightScreenCaptureAccess() else { permission(); return }
         phase = .selecting
@@ -113,6 +121,18 @@ final class RecordingCoordinator: ObservableObject {
         preparation = Task { [weak self] in
             guard let self else { return }
             do {
+                if let remaining = await Task.detached(priority: .utility, operation: {
+                    RecordingDiskSpace.lowCapacity(at: folder)
+                }).value {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "录屏保存位置的可用空间不足 1 GB"
+                    alert.informativeText = "仅剩 " + ByteCountFormatter.string(fromByteCount: remaining, countStyle: .file)
+                        + "。空间耗尽可能导致录制中断。建议先释放空间或更换保存位置。"
+                    alert.addButton(withTitle: "取消")
+                    alert.addButton(withTitle: "仍然录制")
+                    guard alert.runModal() == .alertSecondButtonReturn else { throw CaptureError.cancelled }
+                }
                 if options.sound.micEnabled {
                     guard await AVCaptureDevice.requestAccess(for: .audio) else {
                         throw CaptureError.unavailable("请在「系统设置 → 隐私与安全性 → 麦克风」允许 Luma 访问麦克风，或选择静音、系统声音。")
@@ -140,6 +160,7 @@ final class RecordingCoordinator: ObservableObject {
                     self.stop()
                 }
                 session = current
+                settings.setPending(current.file.temporary, true)
                 try await current.start(pair)
                 started(current)
             } catch {
@@ -160,6 +181,19 @@ final class RecordingCoordinator: ObservableObject {
     private func started(_ current: RecordingSession) {
         if stopRequested { finish(); return }
         phase = .recording
+        let folder = current.file.temporary.deletingLastPathComponent()
+        diskMonitor = Task { [weak self] in
+            while !Task.isCancelled {
+                let low = await Task.detached(priority: .utility) { RecordingDiskSpace.lowCapacity(at: folder) }.value
+                guard !Task.isCancelled, self?.session === current else { return }
+                let warning = low.map { "磁盘仅剩 " + ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+                if warning != self?.diskWarning {
+                    if warning != nil, self?.diskWarning == nil { self?.hud?.orderFrontRegardless() }
+                    self?.diskWarning = warning
+                }
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
         let interval = Duration.milliseconds(activeMicEnabled ? 100 : 250)
         timer = Task { [weak self] in
             while !Task.isCancelled {
@@ -176,6 +210,9 @@ final class RecordingCoordinator: ObservableObject {
     private func stopTimer() {
         timer?.cancel()
         timer = nil
+        diskMonitor?.cancel()
+        diskMonitor = nil
+        diskWarning = nil
         microphoneLevel = 0
         audioWarning = nil
     }
@@ -235,6 +272,7 @@ final class RecordingCoordinator: ObservableObject {
                 try await current.writer.finish()
                 let file = current.file
                 try await Task.detached { try file.publish() }.value
+                settings.setPending(file.temporary, false)
                 let error = issue
                 let reveal = !quitting
                 reset()
@@ -242,8 +280,9 @@ final class RecordingCoordinator: ObservableObject {
                 if let error { report("录制已中断，已保存可用部分。\n\(error)") }
             } catch {
                 let url = current.file.temporary
-                let recovery = FileManager.default.fileExists(atPath: url.path)
-                    ? "\n临时文件保留在 \(url.path)" : ""
+                let exists = FileManager.default.fileExists(atPath: url.path)
+                if !exists { settings.setPending(url, false) }
+                let recovery = exists ? "\n临时文件保留在 \(url.path)\n可从菜单栏选择「恢复未完成的录屏…」。" : ""
                 let reason = issue ?? error.localizedDescription
                 if quitting {
                     quitting = false
