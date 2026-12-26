@@ -1,41 +1,42 @@
 <div align="center">
-  <img src="Packaging/Luma-icon-final.png" alt="Luma 应用图标" width="112" />
+  <img src="Packaging/Luma-icon-final.png" alt="Luma app icon" width="112" />
   <h1>Luma</h1>
-  <p>macOS 原生截图、滚动长截图、贴图与录屏工具。</p>
+  <p>Native screenshots, scrolling capture, pinning, and screen recording for macOS.</p>
+  <p><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a></p>
   <p>
-    <img src="https://img.shields.io/badge/macOS-14%2B-168aad?style=flat-square&amp;logo=apple&amp;labelColor=4a5054" alt="macOS 14 及以上" />
+    <img src="https://img.shields.io/badge/macOS-14%2B-168aad?style=flat-square&amp;logo=apple&amp;labelColor=4a5054" alt="macOS 14 or later" />
     <img src="https://img.shields.io/badge/Swift-6-f05138?style=flat-square&amp;logo=swift&amp;logoColor=white&amp;labelColor=4a5054" alt="Swift 6" />
-    <a href="Rust/README.md"><img src="https://img.shields.io/badge/Rust-shot--stitch-c76b42?style=flat-square&amp;logo=rust&amp;labelColor=4a5054" alt="Rust 长截图引擎" /></a>
+    <a href="Rust/README.md"><img src="https://img.shields.io/badge/Rust-shot--stitch-c76b42?style=flat-square&amp;logo=rust&amp;labelColor=4a5054" alt="Rust stitching engine" /></a>
   </p>
   <p>
-    <a href="#安装">安装</a> · <a href="#快速开始">快速开始</a> · <a href="#使用指南">使用指南</a> · <a href="#开发与测试">开发与测试</a>
+    <a href="#installation">Installation</a> · <a href="#quick-start">Quick start</a> · <a href="#user-guide">User guide</a> · <a href="#development-and-testing">Development and testing</a>
   </p>
 </div>
 
-Luma 常驻 Mac 菜单栏。按下 <kbd>⌃⌘2</kbd> 冻结画面，拖动框选区域，或单击高亮的窗口。截完就能复制、保存、贴到屏幕上，也可以先遮住敏感信息，或提取图片里的文字。
+Luma lives in the Mac menu bar. Press <kbd>⌃⌘2</kbd> to freeze the screen, then drag to select a region or click a highlighted window. Copy the screenshot, save it, or pin it above other windows. You can also redact sensitive details or extract text before sharing.
 
-截图和录屏使用 ScreenCaptureKit，界面使用 AppKit 和 SwiftUI，长截图由 Rust 引擎拼接。文字识别和敏感信息检测都在本机完成。
+Luma uses ScreenCaptureKit for capture and recording, AppKit and SwiftUI for the interface, and Rust to stitch scrolling screenshots. Text recognition and sensitive content detection run on your Mac.
 
-> **当前状态**　Luma 目前从源码构建。应用可在 macOS 14 及以上运行，Apple 系统翻译需要 macOS 26 及以上和对应的语言包。较早版本可使用本地文字识别和第三方翻译服务。
+> **Current status** — Build Luma from source for macOS 14 or later. Apple Translation requires macOS 26 or later and the relevant language packs. On earlier versions, you can still use local text recognition and third-party translation services.
 
-## 功能
+## Features
 
-| 类别 | 支持的操作 |
+| Feature | What you can do |
 | --- | --- |
-| 截图 | 框选区域、单击选取窗口、截取鼠标所在的显示器。单独截取窗口时，遮在它前面的其他窗口不会入镜。 |
-| 滚动长截图 | 手动上下或左右滚动，实时预览拼接结果。可反向延伸、暂停、继续或从当前画面重新开始。 |
-| 贴图 | 将截图置顶，拖动调整位置，用滚轮或双指捏合缩放。右键可再次提取文字、翻译或打码。 |
-| 智能打码 | 在本机识别敏感文字、二维码和人脸。点选、框选或用画笔涂抹，支持马赛克、高斯模糊、毛玻璃和纯色。 |
-| 文字识别（OCR） | 使用 Vision 提取文字，保留原始行或智能整理段落和表格。两种排版可分别编辑和复制。 |
-| 翻译 | 支持 Apple 系统翻译、DeepL、Google Translate 和 OpenAI 兼容接口（含 Gemini 预设）。可双语对照，或在原图上查看译文。 |
-| 屏幕录制 | 以 30 或 60 fps 录制全屏、窗口或区域，保存为 MP4。支持倒计时、暂停续录、系统声音和麦克风混录。 |
-| 截图历史 | 按缩略图浏览，选中后可复制、另存、贴图、打码、提取文字或翻译。支持多选删除和到期自动清理。 |
+| Screenshots | Select a region, click a window, or capture the display under the pointer. Window capture excludes other windows that overlap the one you select. |
+| Scrolling capture | Scroll vertically or horizontally and watch the preview grow. Reverse direction, pause, resume, or start over from the current view. |
+| Pinning | Keep a screenshot above other windows. Drag to move it, scroll or pinch to zoom, and right-click to extract text, translate, or redact. |
+| Smart redaction | Detect sensitive text, QR codes, and faces locally. Click a suggestion, draw a rectangle, or paint with a brush. Choose pixelation, Gaussian blur, frosted glass, or a solid fill. |
+| Text recognition (OCR) | Use Vision to extract text. Keep the original line breaks or let Luma organize paragraphs and tables. Edit and copy each layout independently. |
+| Translation | Use Apple Translation, DeepL, Google Translate, or an OpenAI-compatible API, including the Gemini preset. View each passage with its translation or overlay the translation on the screenshot. |
+| Screen recording | Record a display, window, or region to MP4 at 30 or 60 fps. Set a countdown, pause and resume, and mix system audio with microphone input. |
+| Screenshot history | Browse thumbnails, copy, save, pin, redact, extract text, or translate. Delete multiple screenshots at once or set a retention period. |
 
-## 安装
+## Installation
 
-### 从源码构建
+### Build from source
 
-准备带有 macOS 26 或更新 SDK 的 Xcode、Swift 6 和 Rust 1.88 或更高版本（含 Cargo）。Rust 只在构建时需要。
+Install Xcode with the macOS 26 SDK or later, Swift 6, and Rust 1.88 or later with Cargo. Rust is only needed at build time.
 
 ```bash
 git clone https://github.com/xuzihan0823/Luma.git
@@ -43,75 +44,77 @@ cd Luma
 ./build-app.sh
 ```
 
-脚本会编译 Rust 静态库和 Swift 发布版本，在仓库根目录生成 `Luma.app`。将它移到「应用程序」文件夹后打开，菜单栏会出现 Luma 图标。
+The script builds the Rust static library and Swift release executable, then creates `Luma.app` in the repository root. Move it to Applications and open it. Look for the Luma icon in the menu bar.
 
-再次打包会替换仓库根目录下的 `Luma.app`。脚本默认使用临时签名，未经过 Apple 公证。经常在本机重建时，建议通过 `CODESIGN_IDENTITY` 指定固定的 Apple Development 签名身份，并保持安装位置不变，减少重复授权。
+Running the script again replaces `Luma.app` in the repository root. By default, the script uses an ad hoc signature and skips Apple notarization. If you rebuild often, set `CODESIGN_IDENTITY` to the same Apple Development identity each time and keep the app in the same location to reduce repeated permission prompts.
 
-### 首次授权
+### First launch
 
-1. 在 Luma 的引导中点「前往系统设置授权」。如果之前选了「稍后设置」，可从菜单栏点击「屏幕录制权限未开启，点此设置…」。
-2. 在「系统设置 → 隐私与安全性」的屏幕录制权限列表中开启 Luma。如果列表里没有它，点「+」选择刚安装的 `Luma.app`。
-3. 回到引导点「重新检查」，如有提示，点「重启以生效」。
+Luma’s interface is in Simplified Chinese. The steps below include the labels you’ll see in the app.
 
-截图只需屏幕录制权限。选择包含麦克风的声音模式后，Luma 会在开始录制时请求麦克风权限。
+1. Click **前往系统设置授权** to open System Settings. If you skipped setup earlier, choose **屏幕录制权限未开启，点此设置…** from the Luma menu.
+2. In **System Settings → Privacy & Security**, open the screen recording permissions list and enable Luma. If it’s missing, click **+** and select the installed `Luma.app`.
+3. Return to Luma and click **重新检查** to check again. If prompted, click **重启以生效** to restart Luma.
 
-## 快速开始
+Screenshots only require screen recording permission. Luma requests microphone access when you start a recording with microphone input enabled.
 
-试着截一段需要反复对照的内容。按 <kbd>⌃⌘2</kbd> 框选它，再按 <kbd>⌘P</kbd> 贴到屏幕一角。切换到其他应用时，贴图仍在上方。用完按 <kbd>Esc</kbd> 关闭贴图。
+## Quick start
 
-| 默认全局快捷键 | 菜单栏操作 | 使用方法 |
+Try pinning a reference while you work. Press <kbd>⌃⌘2</kbd>, drag over the content you need, then press <kbd>⌘P</kbd>. Move the pin to a corner of the screen. It stays visible when you switch apps. Press <kbd>Esc</kbd> on the pin to close it.
+
+| Default shortcut | Menu command | How to use it |
 | --- | --- | --- |
-| <kbd>⌃⌘2</kbd> | 区域截图 | 拖动框选，或单击高亮窗口 |
-| <kbd>⌃⌘3</kbd> | 全屏截图 | 先把鼠标移到要截取的显示器 |
-| <kbd>⌃⌘4</kbd> | 窗口截图 | 移动鼠标选择窗口，单击截取 |
-| <kbd>⌃⌘5</kbd> | 滚动长截图 | 框选可滚动的区域，在蓝框内滚动 |
-| <kbd>⌃⌘6</kbd> | 屏幕录制… | 选择全屏、窗口或区域，再开始录制 |
+| <kbd>⌃⌘2</kbd> | Region (区域截图) | Drag to select a region or click a highlighted window. |
+| <kbd>⌃⌘3</kbd> | Display (全屏截图) | Move the pointer to the desired display before pressing the shortcut. |
+| <kbd>⌃⌘4</kbd> | Window (窗口截图) | Point to a window and click to capture it. |
+| <kbd>⌃⌘5</kbd> | Scrolling capture (滚动长截图) | Select a scrollable area and scroll inside the blue outline. |
+| <kbd>⌃⌘6</kbd> | Screen recording (屏幕录制…) | Choose a display, window, or region, then start recording. |
 
-`⌃` 是 Control，`⌘` 是 Command。快捷键冲突时，可在「设置 → 快捷键」点「录入」更换组合键，也可以直接使用菜单栏。
+`⌃` means Control and `⌘` means Command. If a shortcut conflicts with another app, open **Settings → Shortcuts** (设置 → 快捷键) and click **录入** to record a new combination. All five commands are also available from the menu bar.
 
-在截图预览或截图历史中选中一张图后，按 <kbd>⌘C</kbd> 复制、<kbd>⌘S</kbd> 保存、<kbd>⌘P</kbd> 贴图、<kbd>⌘B</kbd> 打码、<kbd>⌘O</kbd> 提取文字、<kbd>⌘T</kbd> 翻译。
+In the screenshot preview or with one screenshot selected in history, press <kbd>⌘C</kbd> to copy, <kbd>⌘S</kbd> to save, <kbd>⌘P</kbd> to pin, <kbd>⌘B</kbd> to redact, <kbd>⌘O</kbd> to extract text, or <kbd>⌘T</kbd> to translate.
 
-## 使用指南
+## User guide
 
-### 拼接长网页或宽表格
+### Capture a long page or a wide spreadsheet
 
-默认纵向拼接。要截一张宽表格，在滚动前点预览侧栏顶部的双箭头切换为横向。长图开始增长后方向锁定，重置会丢弃已拼接的部分。
+Luma stitches vertically by default. For a wide spreadsheet, click the double arrow at the top of the preview sidebar before scrolling to switch to horizontal capture. The direction locks once the image starts growing. Resetting discards the stitched portion.
 
-在选区内缓慢滚动，观察侧栏预览。如果提示画面重复或滚动过快，慢慢滚回上一次拼接成功的位置，再继续。点「复制」或「保存」即可结束拼接。滚动方向最长为 200,000 像素，实际长度还取决于选区尺寸和内存预算。
+Scroll slowly inside the selection and watch the preview. If Luma warns about repeating content or fast scrolling, ease back to the last successful position and continue. Click Copy or Save to finish. The upper limit is 200,000 pixels along the scrolling axis. The selection size and memory budget may lower that limit.
 
-### 校对文字与翻译
+### Review and translate text
 
-只想复制文字时，点「提取文字」，在「原始排版」或「智能排版」下校对，按 <kbd>⌘↩</kbd> 复制全文。保持提取窗口打开，再翻译同一张截图，Luma 会使用当前排版下校对过的文字。
+Click **Extract Text** (提取文字) to review the original line breaks or switch to the smart layout. Press <kbd>⌘↩</kbd> to copy the full text. Leave the text window open when translating the same screenshot to use your edits from the current layout.
 
-在「设置 → 翻译」选择服务和目标语言。
+Choose a service and target language under **Settings → Translation** (设置 → 翻译).
 
-- **Apple 系统翻译**缺少语言包时，点「下载语言包…」，按提示安装所需语言。
-- **OpenAI 兼容接口**需要填写 Base URL 和 API Key。点「添加模型」从列表选择或手动输入模型 ID，选好默认模型后保存。面板里临时切换模型不会更改默认值。
-- **测试翻译**会发送示例文字。「逐个测试」会依次请求列表中的模型，第三方服务可能收费。
+- **Apple Translation** — If a language pack is missing, click **下载语言包…** and follow the prompts.
+- **OpenAI-compatible APIs** — Enter the base URL and API key. Click **添加模型** to pick a model from the list or enter its ID manually. Select a default model and save. Switching models in the translation panel leaves the default unchanged.
+- **Test requests** — **测试翻译** sends sample text. **逐个测试** tests each listed model in turn. Third-party providers may charge for these requests.
 
-点截图上的「翻译」会直接开始翻译。长文自动分批处理，支持流式输出的模型会逐步显示译文。在翻译面板按 <kbd>⌘↩</kbd> 开始或停止。编辑过原文或译文无法对齐时，请用「双语对照」查看结果。
+Clicking **Translate** (翻译) on a screenshot starts translation immediately. Luma splits long passages into batches and displays partial results when the model supports streaming. Press <kbd>⌘↩</kbd> in the translation panel to start or stop. Use the bilingual view if you edited the source text or the translation no longer lines up with the image.
 
-> **数据去向**　仅提取文字不会发起翻译。使用第三方翻译时，Luma 将待译文字发给所选服务，截图留在本机。API Key 存放在 macOS 钥匙串中。
+> **Privacy** — Extracting text alone never starts translation. When you use a third-party service, Luma sends the text to that service and keeps the screenshot on your Mac. API keys are stored in macOS Keychain.
 
-### 打码与管理原图
+### Redact a screenshot and manage the original
 
-点「模糊」进入编辑器。识别框只标出可能需要遮挡的位置，点选后才会打码。账号、密钥等内容建议用不透明纯色覆盖，放大检查后再分享。
+Click **Blur** (模糊) to open the editor. Detection boxes are suggestions. Click a box to apply redaction. For account details or API keys, use an opaque solid fill and zoom in to check the result before sharing.
 
-复制或保存会导出打码后的图片。点「完成」会将结果作为新图加入历史，**打码前的原图仍可能保留**。要删除原图，在「截图历史…」中选中它，按 <kbd>⌘⌫</kbd> 并确认。
+Copy and Save export the redacted image. Clicking **Done** (完成) adds a new image to history. **The original may still be in your history.** To remove it, select it in **Screenshot History** (截图历史…), press <kbd>⌘⌫</kbd>, and confirm.
 
-截图历史保存在 `~/Library/Application Support/ClipForge/Assets`。新截图默认保留 7 天，可在「设置 → 通用」改为 1 天、30 天或永久保留。「清空历史」也会删除旧版记录和未加载的原图，跳过正在使用的截图，保留另存的副本。
+Luma stores screenshot history in `~/Library/Application Support/ClipForge/Assets`. New screenshots are kept for 7 days by default. Under **Settings → General** (设置 → 通用), you can choose 1 day, 30 days, or indefinite retention. Clearing history also removes older entries and originals that haven’t loaded yet. Luma skips screenshots in use and leaves separately saved copies intact.
 
-### 录制与恢复视频
+### Record and recover video
 
-录屏默认静音，保存到 `~/Movies/Luma`。在「设置 → 录制」可调整画质、帧率、倒计时和保存位置，也可选择录制系统声音、麦克风或两者混录。
+Recordings are silent by default and saved to `~/Movies/Luma`. Open **Settings → Recording** (设置 → 录制) to change quality, frame rate, countdown, or destination. You can record system audio, microphone input, or both.
 
-某个音源连续 5 秒没有提供音频时，控制条会提示中断。只要屏幕采集正常，画面和其他音源就会继续录制。指定的麦克风断开后，Luma 不会自动改用其他设备。
+The control bar warns you if an audio source stops delivering audio for 5 seconds. Video and other audio sources continue as long as screen capture is running. If you select a microphone and it disconnects, Luma won’t switch to another device automatically.
 
-如果录制意外中断，重新启动 Luma，或从菜单栏选择「恢复未完成的录屏…」，预览并恢复已经写入的片段。结尾可能缺失，过短的录屏可能没有可恢复的画面。
+After an interruption, relaunch Luma or choose **恢复未完成的录屏…** from the menu bar to preview and recover video segments already written to disk. The final segment may be incomplete. Very short recordings may have no recoverable footage.
 
-## 开发与测试
+## Development and testing
 
-应用名为 Luma，Swift 包和可执行文件仍叫 `ClipForge`。首次构建、清理 `.build` 或修改 Rust 源码后，先生成当前架构的静态库。
+The app is called Luma. The Swift package and executable are named `ClipForge`. Build the static library for your architecture before the first Swift build, after cleaning `.build`, or after changing Rust code.
 
 ```bash
 ./build-stitch.sh
@@ -119,20 +122,20 @@ swift build
 swift test
 ```
 
-| 入口 | 内容 |
+| Resource | Contents |
 | --- | --- |
-| [ClipForgeApp](Sources/ClipForgeApp/) | 菜单栏、窗口交互、系统权限、截图、录屏和 Vision 识别 |
-| [ClipForgeCore](Sources/ClipForgeCore/) | 截图会话、历史存储、文字排版、翻译服务和录制时间线 |
-| [Rust 引擎说明](Rust/README.md) | 长图拼接、历史缩略图、分条导出 PNG、Rust 测试和长截图回放 |
-| [测试](Tests/) | Swift 测试和长截图回放用例 |
-| [打包脚本](build-app.sh) | 构建目录、应用资源、签名和校验 |
+| [ClipForgeApp](Sources/ClipForgeApp/) | Menu bar, windows, permissions, capture, recording, and Vision integration |
+| [ClipForgeCore](Sources/ClipForgeCore/) | Capture sessions, history storage, text layout, translation services, and recording timeline |
+| [Rust engine notes (Chinese)](Rust/README.md) | Stitching, thumbnails, streaming PNG export, Rust tests, and scrolling capture replay |
+| [Tests](Tests/) | Swift tests and scrolling capture replay cases |
+| [Packaging script](build-app.sh) | Build paths, app resources, code signing, and verification |
 
-## 参与贡献
+## Contributing
 
-欢迎通过 [Issues](https://github.com/xuzihan0823/Luma/issues) 报告问题，或提交 Pull Request。请附上 macOS 版本、复现步骤和预期结果。多屏问题请注明显示器排列和缩放比例。提交截图或日志前，请移除个人信息和密钥。
+[Report an issue](https://github.com/xuzihan0823/Luma/issues) or open a pull request. For bug reports, include your macOS version, steps to reproduce, and the expected result. For multi-display issues, include the display arrangement and scaling settings. Remove personal information and credentials from screenshots and logs before posting.
 
-## 致谢与许可
+## Acknowledgments and license
 
-Luma 的长截图引擎基于 [Mark Shot](https://github.com/jswysnemc/mark-shot) 的 `shot-stitch` 和 `shot-image`，感谢上游作者和贡献者。这两个库按 [MIT 许可证](Rust/vendor/LICENSE-MIT) 使用。上游版本和本地改动见[集成说明](Rust/README.md)。
+Thanks to the authors and contributors of [Mark Shot](https://github.com/jswysnemc/mark-shot). Luma’s scrolling capture engine uses its `shot-stitch` and `shot-image` libraries under the [MIT license](Rust/vendor/LICENSE-MIT). The [integration notes (Chinese)](Rust/README.md) document the upstream version and local changes.
 
-Luma 项目本身尚未指定许可证。
+Luma itself has no project-wide license yet.
