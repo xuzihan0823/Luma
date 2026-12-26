@@ -13,7 +13,7 @@ import Testing
     delegate.menuWillOpen(menu)
     let titles = menu.items.filter { !$0.isHidden && !$0.title.isEmpty }.map(\.title)
     #expect(titles == [
-        "区域截图", "全屏截图", "窗口截图", "滚动长截图", "屏幕录制…",
+        "区域截图", "全屏截图", "窗口截图", "滚动长截图", "屏幕录制…", "恢复未完成的录屏…",
         "截图历史…", "使用引导…", "设置…", "退出 Luma"
     ])
     let history = try #require(menu.item(withTitle: "截图历史…"))
@@ -67,8 +67,8 @@ private struct HistoryFixture {
     model.selectedID = oldest.id
     _ = try await fixture.add(11)
     await model.reload(from: fixture.store)
-    model.copySelection()
-    model.saveSelection()
+    await model.copySelection()
+    await model.saveSelection()
     #expect(copied == oldest)
     #expect(saved == oldest)
     #expect(model.feedback != nil)
@@ -92,14 +92,14 @@ private struct HistoryFixture {
                                     save: { _ in invocations += 1; return false })
     await model.reload(from: fixture.store)
     model.selectedID = first.id
-    model.saveSelection()
+    await model.saveSelection()
     #expect(model.feedback == nil)
     try FileManager.default.removeItem(at: #require(first.fileURL))
     await model.reload(from: fixture.store)
     #expect(model.assets.count == 1)
     #expect(model.selectedID == nil)
-    model.copySelection()
-    model.saveSelection()
+    await model.copySelection()
+    await model.saveSelection()
     #expect(invocations == 1)
 
     let pending = Task { @MainActor in await model.reload(from: fixture.store) }
@@ -137,8 +137,8 @@ func captureHistoryPreview() async throws {
     let actions = ResultActions(confirmEarlierVersion: { _, action in prompts.append(action); return false })
     actions.protectRedactionSource(original.id)
     try await fixture.store.markRedactionSource(original.id)
-    #expect(!actions.copyImage(asset: original))
-    #expect(!actions.saveImage(asset: original))
+    #expect(await !actions.copyImage(asset: original))
+    #expect(await !actions.saveImage(asset: original))
     actions.translateImage(asset: original)
     #expect(prompts == ["复制", "保存", "翻译"])
     #expect(actions.translationPreparationTask == nil && actions.activeTextAssets.isEmpty)
@@ -149,7 +149,7 @@ func captureHistoryPreview() async throws {
     let source = try #require(history.first)
     #expect(source.id == original.id && source.redactionLabel == "打码前原图")
     let afterRestart = ResultActions(confirmEarlierVersion: { _, action in prompts.append(action); return false })
-    #expect(!afterRestart.copyImage(asset: source))
+    #expect(await !afterRestart.copyImage(asset: source))
     afterRestart.translateImage(asset: source)
     #expect(prompts == ["复制", "保存", "翻译", "复制", "翻译"])
     #expect(afterRestart.translationPreparationTask == nil && afterRestart.activeTextAssets.isEmpty)
@@ -324,8 +324,8 @@ func captureHistoryPreview() async throws {
     await model.reload(from: fixture.store)
     #expect(model.selectedIDs == [first.id, second.id])
     #expect(model.selectedAsset == nil)
-    model.copySelection()
-    model.saveSelection()
+    await model.copySelection()
+    await model.saveSelection()
     model.reuseSelection(.translate)
     #expect(actions.isEmpty)
     model.selectedIDs.remove(second.id)
@@ -406,4 +406,71 @@ func captureHistoryPreview() async throws {
     closePanel = { [weak model] in model?.reset() }
     await model.delete(all: true, from: fixture.store) { _, _ in true }
     #expect(model.isLoading && model.assets.isEmpty && model.notice == nil)
+}
+
+@Test("History pages by 50 and reconciles changed rows without dropping the last selection")
+@MainActor func captureHistoryPaging() async throws {
+    let fixture = try HistoryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    var rows: [CaptureAsset] = []
+    for i in 0..<107 { rows.append(try await fixture.add(i)) }
+    try FileManager.default.removeItem(at: #require(rows[105].fileURL))
+    let model = CaptureHistoryModel(copy: { _ in false }, save: { _ in false }, onDelete: { ids in
+        try await fixture.store.remove(ids, keeping: [rows[0].id])
+    })
+    await model.reload(from: fixture.store)
+    #expect(model.assets.count == 50 && model.hasMore)
+    #expect(model.selectedAsset == rows.last)
+    #expect(model.assets.last == rows[56])
+    let cancelled = Task { await model.loadNextPage(from: fixture.store) }
+    cancelled.cancel()
+    await cancelled.value
+    #expect(model.assets.count == 50)
+    await model.loadNextPage(from: fixture.store)
+    #expect(model.assets.count == 100 && model.hasMore)
+    #expect(model.assets.last == rows[6])
+    model.selectedIDs = [rows[106].id, rows[6].id]
+    let newest = try await fixture.add(107)
+    try await fixture.store.markRedactionSource(rows[106].id)
+    await model.reload(from: fixture.store, recheckFiles: false)
+    #expect(model.assets.count == 101 && model.assets.first == newest)
+    #expect(model.assets[1].hasRedactedExport == true)
+    #expect(model.selectedIDs == [rows[106].id, rows[6].id])
+
+    await model.delete(all: false, from: fixture.store) { count, all in !all && count == 2 }
+    #expect(model.selectedIDs.isEmpty && model.hasMore)
+    await model.loadNextPage(from: fixture.store)
+    #expect(!model.hasMore && model.assets.count == 105)
+    let readable = await fixture.store.recentAssets(limit: 200)
+    #expect(model.assets == readable)
+
+    model.reset()
+    await model.reload(from: fixture.store)
+    #expect(model.assets.count == 50)
+    await model.delete(all: true, from: fixture.store) { count, all in all && count == 106 }
+    #expect(model.assets == [rows[0]] && !model.hasMore)
+    #expect(model.notice?.contains("已跳过 1 条") == true)
+}
+
+@Test("Closing history cancels a pending image export and suppresses its feedback")
+@MainActor func captureHistoryExportCancellation() async throws {
+    let fixture = try HistoryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    _ = try await fixture.add(1)
+    var started = false
+    var cancelled = false
+    let model = CaptureHistoryModel(copy: { _ in
+        started = true
+        try? await Task.sleep(for: .seconds(5))
+        cancelled = Task.isCancelled
+        return true
+    }, save: { _ in false })
+    await model.reload(from: fixture.store)
+    let request = Task { await model.copySelection() }
+    let deadline = ContinuousClock.now + .seconds(2)
+    while !started, ContinuousClock.now < deadline { await Task.yield() }
+    #expect(started && model.isExporting)
+    model.reset()
+    await request.value
+    #expect(cancelled && !model.isExporting && model.feedback == nil)
 }

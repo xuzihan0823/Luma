@@ -18,14 +18,11 @@ extension CaptureAsset {
 final class ResultActions {
     private enum ResultActionError: LocalizedError {
         case missingFile
-        case clipboardWriteFailed
 
         var errorDescription: String? {
             switch self {
             case .missingFile:
                 return "截图文件不存在或无法读取。请重新截图。"
-            case .clipboardWriteFailed:
-                return "无法写入系统剪贴板。"
             }
         }
     }
@@ -34,7 +31,11 @@ final class ResultActions {
     private var redactionSources = Set<UUID>()
     private let confirmEarlierVersion: @MainActor (CaptureAsset, String) -> Bool
     private let imagePasteboard: NSPasteboard
-    private let ocrService: any OCRRecognizing
+    private let chooseSaveURL: @MainActor (CaptureAsset) -> URL?
+    private var exports: [UUID: UUID] = [:]
+    private var pendingCopy: Progress?
+    var activeExportAssets: Set<UUID> { Set(exports.values) }
+    private let recognition: SharedRecognition
     private let makeOCRPanel: () -> OCRResultPanelController
     private let makeTranslationPanel: () -> TranslationResultPanelController
     private var openOCRPanel: OCRResultPanelController?
@@ -47,6 +48,7 @@ final class ResultActions {
             guard let self, openOCRPanel === panel else { return }
             cancelPendingOCR()
             openOCRPanel = nil
+            if openTranslationPanel == nil { recognition.clear() }
         }
         openOCRPanel = panel
         return panel
@@ -59,6 +61,7 @@ final class ResultActions {
             guard let self, openTranslationPanel === panel else { return }
             cancelPendingTranslationPreparation()
             openTranslationPanel = nil
+            if openOCRPanel == nil { recognition.clear() }
         }
         openTranslationPanel = panel
         return panel
@@ -66,13 +69,13 @@ final class ResultActions {
 
     private(set) var ocrTask: Task<Void, Never>?
     private var ocrRequestID = UUID()
-    private var ocrAssetID: UUID?
+    private var ocrImage: SharedRecognition.Key?
     var activeTextAssets: Set<UUID> {
-        Set([ocrAssetID, inFlightTranslationAssetID, openTranslationPanel?.imageSource?.id].compactMap { $0 })
+        Set([ocrImage?.id, inFlightImage?.id, openTranslationPanel?.imageSource?.id].compactMap { $0 })
     }
     private(set) var translationPreparationTask: Task<Void, Never>?
     private var translationPreparationRequestID = UUID()
-    private var inFlightTranslationAssetID: UUID?
+    private var inFlightImage: SharedRecognition.Key?
 
     init(
         onOpenTranslationSettings: (() -> Void)? = nil,
@@ -80,11 +83,13 @@ final class ResultActions {
         ocrResultPanel: OCRResultPanelController? = nil,
         translationResultPanel: TranslationResultPanelController? = nil,
         imagePasteboard: NSPasteboard = .general,
+        chooseSaveURL: @escaping @MainActor (CaptureAsset) -> URL? = ResultActions.chooseSaveDestination,
         confirmEarlierVersion: @escaping @MainActor (CaptureAsset, String) -> Bool = ResultActions.confirmExport
     ) {
         self.imagePasteboard = imagePasteboard
+        self.chooseSaveURL = chooseSaveURL
         self.confirmEarlierVersion = confirmEarlierVersion
-        self.ocrService = ocrService
+        self.recognition = SharedRecognition(service: ocrService)
         makeOCRPanel = { ocrResultPanel ?? OCRResultPanelController() }
         makeTranslationPanel = {
             translationResultPanel ?? TranslationResultPanelController(onOpenSettings: onOpenTranslationSettings)
@@ -97,6 +102,7 @@ final class ResultActions {
 
     func forgetRemovedSources(_ ids: Set<UUID>) {
         redactionSources.subtract(ids)
+        recognition.clear(removing: ids)
     }
 
     private func allowExport(_ asset: CaptureAsset, action: String) -> Bool {
@@ -123,84 +129,114 @@ final class ResultActions {
     }
 
     @discardableResult
-    func copyImage(asset: CaptureAsset) -> Bool {
-        guard allowExport(asset, action: "复制") else { return false }
-        do {
-            let data = try imageData(asset: asset)
-            imagePasteboard.clearContents()
-            guard imagePasteboard.setData(data, forType: .png) else {
-                throw ResultActionError.clipboardWriteFailed
-            }
-            return true
-        } catch {
-            showError(title: "复制失败", message: error.localizedDescription)
-            return false
-        }
+    func copyImage(asset: CaptureAsset) async -> Bool {
+        await exportImage(asset, document: .init(), action: .copy)
     }
 
     @discardableResult
-    func saveImage(asset: CaptureAsset) -> Bool {
-        guard allowExport(asset, action: "保存") else { return false }
+    func saveImage(asset: CaptureAsset) async -> Bool {
+        await exportImage(asset, document: .init(), action: .save)
+    }
+
+    private static func chooseSaveDestination(_ asset: CaptureAsset) -> URL? {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = "Luma-\(asset.id.uuidString.prefix(6)).png"
+        if let defaultDirectory = GeneralSettings.load().resolvedSaveDirectoryURL() {
+            panel.directoryURL = defaultDirectory
+        }
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    enum ExportAction: String { case copy = "复制", save = "保存" }
+
+    func exportImage(_ asset: CaptureAsset, document: RedactionDocument, action: ExportAction) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        let token = UUID()
+        exports[token] = asset.id
+        defer { exports[token] = nil }
+        guard !document.items.isEmpty || allowExport(asset, action: action.rawValue) else { return false }
+        // Select the destination before reading the file or rendering a derivative.
+        let destination = action == .save ? chooseSaveURL(asset) : nil
+        guard !Task.isCancelled, action == .copy || destination != nil else { return false }
+        let feedback = ImageExportProgress()
+        let progress = feedback.progress
+        let changeCount: Int
+        if action == .copy {
+            pendingCopy?.cancel()
+            pendingCopy = progress
+            changeCount = imagePasteboard.changeCount
+        } else {
+            changeCount = 0
+        }
+        defer {
+            if pendingCopy === progress { pendingCopy = nil }
+            feedback.close()
+        }
+        feedback.showIfNeeded(title: "正在\(action.rawValue)截图…")
         do {
-            let data = try imageData(asset: asset)
-            let panel = NSSavePanel()
-            panel.allowedContentTypes = [.png]
-            panel.nameFieldStringValue = "Luma-\(asset.id.uuidString.prefix(6)).png"
-            if let defaultDirectory = GeneralSettings.load().resolvedSaveDirectoryURL() {
-                panel.directoryURL = defaultDirectory
+            try await feedback.perform {
+                if let destination {
+                    try await ImageExportWorker.shared.validateDestination(destination, protecting: asset.fileURL)
+                }
+                try await RedactionRenderer.withExportedAsset(asset, document: document) { rendered in
+                    guard let url = rendered.fileURL else { throw ResultActionError.missingFile }
+                    if let destination {
+                        try await ImageExportWorker.shared.save(url, to: destination, progress: progress)
+                    } else {
+                        try await ImageExportWorker.shared.copy(url, to: self.imagePasteboard.name.rawValue,
+                                                                changeCount: changeCount, progress: progress)
+                    }
+                }
             }
-            guard panel.runModal() == .OK, let url = panel.url else { return false }
-            try data.write(to: url, options: .atomic)
             return true
         } catch {
-            showError(title: "保存失败", message: error.localizedDescription)
+            if !Task.isCancelled && !progress.isCancelled && !(error is CancellationError) {
+                feedback.close()
+                showError(title: "\(action.rawValue)失败", message: error.localizedDescription)
+            }
             return false
         }
     }
 
-    // This nonisolated async call runs on the generic executor. Keep request
-    // identity and cancellation checks around it, just as for Vision itself.
-    private nonisolated static func prepareOCR(_ lines: [OCRLine]) async throws -> OCRTextLayout.Output {
-        try Task.checkCancellation()
-        return OCRTextLayout.prepare(lines)
-    }
-
     func recognizeText(asset: CaptureAsset) {
-        if ocrAssetID == asset.id, ocrTask != nil {
+        if let ocrImage, ocrImage.id == asset.id, ocrImage.url == asset.fileURL {
             ocrResultPanel.bringToFront()
             return
         }
 
-        ocrTask?.cancel()
-        let requestID = UUID()
-        ocrRequestID = requestID
-        ocrAssetID = asset.id
+        cancelPendingOCR()
+        let requestID = ocrRequestID
         ocrResultPanel.showLoading()
 
         guard let url = asset.fileURL else {
-            ocrAssetID = nil
+            ocrImage = nil
             ocrTask = nil
             ocrResultPanel.showRecognitionMessage(ResultActionError.missingFile.localizedDescription, isError: true)
             return
         }
 
+        let key = SharedRecognition.Key(id: asset.id, url: url)
+        ocrImage = key
+        let work = recognition.request(key, reader: requestID)
         ocrTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let lines = try await ocrService.recognize(fileURL: url)
-                let output = try await Self.prepareOCR(lines)
+                let output = try await work.value
+                recognition.release(requestID, output: output)
                 try Task.checkCancellation()
                 guard requestID == ocrRequestID else { return }
                 ocrTask = nil
                 guard output.smart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
-                    ocrAssetID = nil
+                    ocrImage = nil
                     ocrResultPanel.showRecognitionMessage("没有识别到文字，请尝试更清晰或更大的截图。", isError: false)
                     return
                 }
                 ocrResultPanel.show(output: output)
             } catch {
-                guard !(error is CancellationError), requestID == ocrRequestID else { return }
-                ocrAssetID = nil
+                recognition.release(requestID)
+                guard !Task.isCancelled, requestID == ocrRequestID else { return }
+                ocrImage = nil
                 ocrTask = nil
                 ocrResultPanel.showRecognitionMessage("OCR 失败：\(error.localizedDescription)", isError: true)
             }
@@ -208,33 +244,44 @@ final class ResultActions {
     }
 
     func translateImage(asset: CaptureAsset) {
-        if inFlightTranslationAssetID == asset.id, translationPreparationTask != nil {
+        if let inFlightImage, inFlightImage.id == asset.id, inFlightImage.url == asset.fileURL {
             translationResultPanel.bringToFront()
             return
         }
 
         guard allowExport(asset, action: "翻译") else { return }
-        translationPreparationTask?.cancel()
-        let requestID = UUID()
-        translationPreparationRequestID = requestID
-        inFlightTranslationAssetID = asset.id
+        cancelPendingTranslationPreparation()
+        let requestID = translationPreparationRequestID
         translationResultPanel.showLoading()
 
         guard let url = asset.fileURL else {
-            inFlightTranslationAssetID = nil
+            inFlightImage = nil
             translationPreparationTask = nil
             translationResultPanel.showPreparationMessage(ResultActionError.missingFile.localizedDescription, isError: true)
             return
         }
 
+        let key = SharedRecognition.Key(id: asset.id, url: url)
+        if ocrImage == key, let panel = openOCRPanel, !panel.isRecognizing {
+            let text = panel.originalText
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                translationResultPanel.showPreparationMessage("当前原文为空，请先输入文字。", isError: false)
+                return
+            }
+            let source = panel.currentBounds.map { TranslationImageSource(id: key.id, url: key.url, bounds: $0) }
+            translationResultPanel.showPreparedSource(text, image: source)
+            return
+        }
+        inFlightImage = key
+        let work = recognition.request(key, reader: requestID)
         translationPreparationTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let lines = try await ocrService.recognize(fileURL: url)
-                let output = try await Self.prepareOCR(lines)
+                let output = try await work.value
+                recognition.release(requestID, output: output)
                 try Task.checkCancellation()
                 guard requestID == translationPreparationRequestID else { return }
-                inFlightTranslationAssetID = nil
+                inFlightImage = nil
                 translationPreparationTask = nil
                 guard output.smart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
                     translationResultPanel.showPreparationMessage("没有识别到可翻译的文字，请尝试更清晰或更大的截图。", isError: false)
@@ -243,8 +290,9 @@ final class ResultActions {
                 let source = TranslationImageSource(id: asset.id, url: url, bounds: output.smartBounds)
                 translationResultPanel.showPreparedSource(output.smart, image: source)
             } catch {
-                guard !(error is CancellationError), requestID == translationPreparationRequestID else { return }
-                inFlightTranslationAssetID = nil
+                recognition.release(requestID)
+                guard !Task.isCancelled, requestID == translationPreparationRequestID else { return }
+                inFlightImage = nil
                 translationPreparationTask = nil
                 translationResultPanel.showPreparationMessage("提取截图文字失败：\(error.localizedDescription)", isError: true)
             }
@@ -252,30 +300,19 @@ final class ResultActions {
     }
 
     private func cancelPendingOCR() {
+        recognition.release(ocrRequestID)
         ocrTask?.cancel()
         ocrTask = nil
-        ocrAssetID = nil
+        ocrImage = nil
         ocrRequestID = UUID()
     }
 
     private func cancelPendingTranslationPreparation() {
+        recognition.release(translationPreparationRequestID)
         translationPreparationTask?.cancel()
         translationPreparationTask = nil
-        inFlightTranslationAssetID = nil
+        inFlightImage = nil
         translationPreparationRequestID = UUID()
-    }
-
-    private func imageData(asset: CaptureAsset) throws -> Data {
-        guard let url = asset.fileURL else { throw ResultActionError.missingFile }
-        do {
-            let data = try Data(contentsOf: url)
-            guard data.isEmpty == false else { throw ResultActionError.missingFile }
-            return data
-        } catch let error as ResultActionError {
-            throw error
-        } catch {
-            throw ResultActionError.missingFile
-        }
     }
 
     func showError(title: String, message: String) {

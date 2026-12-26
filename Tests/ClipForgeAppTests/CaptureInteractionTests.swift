@@ -141,8 +141,8 @@ func retinaPreviewSize() async throws {
     #expect(CGImageSourceCreateImageAtIndex(source, 0, nil)?.width == 1280)
 }
 
-@Test("Result preview closes immediately after choosing copy")
-@MainActor func resultPreviewDismissesAfterCopy() throws {
+@Test("Result preview closes after the copy shortcut writes PNG data")
+@MainActor func resultPreviewDismissesAfterCopy() async throws {
     _ = NSApplication.shared
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("luma-result-\(UUID().uuidString)", isDirectory: true)
@@ -179,6 +179,7 @@ func retinaPreviewSize() async throws {
         keyCode: 8
     ))
     #expect(panel.performKeyEquivalent(with: event))
+    await controller.exportTask?.value
     #expect(board.data(forType: .png) == data)
     #expect(controller.previewWindow == nil)
     #expect(controller.activeAssetID == nil)

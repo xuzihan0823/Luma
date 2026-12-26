@@ -3,7 +3,7 @@ import ClipForgeCore
 import ImageIO
 import SwiftUI
 
-typealias HistoryAction = @MainActor (CaptureAsset) -> Bool
+typealias HistoryAction = @MainActor (CaptureAsset) async -> Bool
 typealias HistoryReuseHandler = @MainActor (CaptureAsset, HistoryReuseAction) -> Void
 typealias HistoryDeleteHandler = @MainActor (Set<UUID>) async throws -> Set<UUID>
 
@@ -67,17 +67,17 @@ final class CaptureHistoryPanelController: NSObject, NSWindowDelegate {
             window.contentMinSize = NSSize(width: 680, height: 400)
             self.window = window
         }
-        refreshIfOpen()
+        refreshIfOpen(recheckFiles: true)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
 
-    func refreshIfOpen() {
+    func refreshIfOpen(recheckFiles: Bool = false) {
         guard window != nil else { return }
         refreshTask?.cancel()
         refreshTask = Task { [store, model, weak window] in
             let opening = model.isLoading
-            await model.reload(from: store)
+            await model.reload(from: store, recheckFiles: recheckFiles)
             guard opening, !Task.isCancelled, let window, window.isVisible else { return }
             window.layoutIfNeeded()
             model.guide.showOnce()
@@ -95,12 +95,18 @@ final class CaptureHistoryPanelController: NSObject, NSWindowDelegate {
 @MainActor
 final class CaptureHistoryModel: ObservableObject {
     let guide = FeatureGuide(.history)
-    @Published private(set) var assets: [CaptureAsset] = []
+    @Published private var history = AssetHistory()
+    @Published private(set) var nextPageID = UUID()
+    private var requestID: UUID?
+    @Published private var exportTask: Task<Bool, Never>?
+    var assets: [CaptureAsset] { history.items }
+    var hasMore: Bool { history.hasMore }
+    var hasOnlyMissingAssets: Bool { assets.isEmpty && history.hasRecords }
+    var isExporting: Bool { exportTask != nil }
     @Published private(set) var isLoading = true
     @Published var selectedIDs: Set<UUID> = [] {
         didSet { if oldValue != selectedIDs { feedback = nil } }
     }
-    @Published private(set) var hasOnlyMissingAssets = false
     @Published private(set) var isDeleting = false
     @Published var notice: String?
     @Published private(set) var feedback: String?
@@ -132,28 +138,41 @@ final class CaptureHistoryModel: ObservableObject {
         return assets.first { $0.id == selectedID }
     }
 
-    func reload(from store: AssetStore) async {
-        let current = session
-        let items = await store.recentAssets(limit: .max)
-        let missingOnly = items.isEmpty ? await !store.allAssets().isEmpty : false
-        guard current == session, !Task.isCancelled else { return }
+    func reload(from store: AssetStore, recheckFiles: Bool = true) async {
+        await update(from: store, loadMore: false, recheckFiles: recheckFiles)
+    }
+
+    func loadNextPage(from store: AssetStore) async {
+        guard !isLoading, hasMore, requestID == nil else { return }
+        await update(from: store, loadMore: true, recheckFiles: false)
+    }
+
+    private func update(from store: AssetStore, loadMore: Bool, recheckFiles: Bool) async {
+        guard !Task.isCancelled else { return }
+        let request = UUID()
+        requestID = request
+        defer { if requestID == request { requestID = nil } }
+        let result = await store.history(updating: history, loadMore: loadMore, recheckFiles: recheckFiles)
+        guard requestID == request, !Task.isCancelled else { return }
         let initiallyEmpty = assets.isEmpty
-        assets = items
-        hasOnlyMissingAssets = missingOnly
+        history = result
         if initiallyEmpty {
-            selectedID = items.first?.id
+            selectedID = assets.first?.id
         } else {
-            selectedIDs.formIntersection(items.map(\.id))
+            selectedIDs.formIntersection(assets.map(\.id))
         }
         isLoading = false
+        nextPageID = request
     }
 
     func reset() {
         session = UUID()
+        requestID = nil
         feedbackTask?.cancel()
-        assets = []
+        exportTask?.cancel()
+        exportTask = nil
+        history = AssetHistory()
         selectedIDs = []
-        hasOnlyMissingAssets = false
         isLoading = true
         isDeleting = false
         notice = nil
@@ -174,13 +193,13 @@ final class CaptureHistoryModel: ObservableObject {
         defer { if current == session { isDeleting = false } }
 
         // Freeze the exact scope before asking. A later capture must survive even a "clear all".
-        let ids = all ? Set(await store.allAssets().map(\.id)) : selectedIDs.intersection(assets.map(\.id))
+        let ids = all ? await store.allAssetIDs() : selectedIDs.intersection(assets.map(\.id))
         guard current == session, !Task.isCancelled, !ids.isEmpty else { return }
         guard confirm(ids.count, all), current == session, !Task.isCancelled else { return }
         do {
             let removed = try await onDelete(ids)
             guard current == session, !Task.isCancelled else { return }
-            await reload(from: store)
+            await reload(from: store, recheckFiles: false)
             guard current == session, !Task.isCancelled else { return }
             let skipped = ids.subtracting(removed).count
             if skipped > 0 {
@@ -205,13 +224,20 @@ final class CaptureHistoryModel: ObservableObject {
         return alert.runModal() == .alertSecondButtonReturn
     }
 
-    func copySelection() { perform(copy, success: "已复制") }
-    func saveSelection() { perform(save, success: "已保存") }
+    func copySelection() async { await perform(copy, success: "已复制") }
+    func saveSelection() async { await perform(save, success: "已保存") }
 
-    private func perform(_ action: HistoryAction, success: String) {
+    private func perform(_ action: @escaping HistoryAction, success: String) async {
+        guard !isDeleting, !isExporting, !Task.isCancelled, let asset = selectedAsset else { return }
         feedbackTask?.cancel()
         feedback = nil
-        guard !isDeleting, let asset = selectedAsset, action(asset), selectedID == asset.id else { return }
+        let current = session
+        let task = Task { !Task.isCancelled ? await action(asset) : false }
+        exportTask = task
+        let succeeded = await task.value
+        guard session == current else { return }
+        exportTask = nil
+        guard succeeded, !Task.isCancelled, selectedID == asset.id else { return }
         feedback = success
         feedbackTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
@@ -290,7 +316,8 @@ private struct CaptureHistoryView: View {
                 Text("截图历史").font(.headline)
                 FeatureGuideButton(guide: model.guide)
                 Spacer()
-                Text("\(model.assets.count) 张").font(.callout).foregroundStyle(.secondary)
+                Text(model.hasMore ? "\(model.assets.count)+ 张" : "\(model.assets.count) 张")
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
             }
             .padding(.leading, 86)
             .padding(.trailing, 16)
@@ -298,7 +325,7 @@ private struct CaptureHistoryView: View {
             List(selection: $model.selectedIDs) {
                 ForEach(model.assets, id: \.id) { asset in
                     HStack(spacing: 10) {
-                        HistoryImage(asset: asset, thumbnail: true)
+                        HistoryImage(asset: asset, store: store, thumbnail: true)
                             .id(asset)
                             .frame(width: 64, height: 46)
                             .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
@@ -311,6 +338,12 @@ private struct CaptureHistoryView: View {
                     }
                     .padding(.vertical, 4)
                     .tag(asset.id)
+                    // The last row moves as pages arrive. A persistent footer can retrigger while
+                    // still visible and inadvertently load the entire history at once.
+                    .task(id: asset.id == model.assets.last?.id ? model.nextPageID : nil) {
+                        guard asset.id == model.assets.last?.id else { return }
+                        await model.loadNextPage(from: store)
+                    }
                 }
             }
             .listStyle(.sidebar)
@@ -343,7 +376,7 @@ private struct CaptureHistoryView: View {
             }
             .padding(.horizontal, 20)
             .frame(height: 54)
-            HistoryImage(asset: asset, thumbnail: false)
+            HistoryImage(asset: asset, store: store, thumbnail: false)
                 .id(asset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(12)
@@ -363,10 +396,12 @@ private struct CaptureHistoryView: View {
                     reuseButtons.labelStyle(.iconOnly)
                 }
                 Spacer(minLength: 0)
-                Button("另存为…", systemImage: "square.and.arrow.down", action: model.saveSelection)
+                Button("另存为…", systemImage: "square.and.arrow.down") { Task { await model.saveSelection() } }
+                    .disabled(model.isExporting)
                     .keyboardShortcut("s")
                     .modifier(SettingsGlassButtonModifier(prominent: false))
-                Button("复制图片", systemImage: "doc.on.doc", action: model.copySelection)
+                Button("复制图片", systemImage: "doc.on.doc") { Task { await model.copySelection() } }
+                    .disabled(model.isExporting)
                     .keyboardShortcut("c")
                     .modifier(SettingsGlassButtonModifier(prominent: true))
             }
@@ -393,7 +428,10 @@ private struct CaptureHistoryView: View {
 actor HistoryImageLoader {
     static let shared = HistoryImageLoader()
 
-    func image(for asset: CaptureAsset, thumbnail: Bool) -> CGImage? {
+    func image(for asset: CaptureAsset, thumbnail: Bool, store: AssetStore? = nil) async -> CGImage? {
+        if thumbnail, let store {
+            return await HistoryThumbnailCache.shared.image(for: asset, store: store)
+        }
         let file = thumbnail ? (asset.thumbnailURL ?? asset.fileURL) : asset.fileURL
         guard !Task.isCancelled, let url = file,
               let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -416,6 +454,7 @@ actor HistoryImageLoader {
 
 private struct HistoryImage: View {
     let asset: CaptureAsset
+    let store: AssetStore
     let thumbnail: Bool
     @State private var image: CGImage?
     @State private var failed = false
@@ -444,7 +483,7 @@ private struct HistoryImage: View {
             }
         }
         .task {
-            let preview = await HistoryImageLoader.shared.image(for: asset, thumbnail: thumbnail)
+            let preview = await HistoryImageLoader.shared.image(for: asset, thumbnail: thumbnail, store: store)
             guard !Task.isCancelled else { return }
             image = preview
             failed = preview == nil

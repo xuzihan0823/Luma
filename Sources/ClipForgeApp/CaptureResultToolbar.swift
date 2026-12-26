@@ -46,6 +46,7 @@ final class CaptureResultToolbarController: NSObject {
     private let viewModel = CaptureResultPreviewViewModel()
     private let loader = ResultPreviewLoader()
     private var loadTask: Task<Void, Never>?
+    private(set) var exportTask: Task<Void, Never>?
     private var releaseTask: Task<Void, Never>?
     var previewImage: NSImage? { viewModel.previewImage }
     private var panel: NSPanel?
@@ -62,8 +63,8 @@ final class CaptureResultToolbarController: NSObject {
         super.init()
 
         viewModel.onPin = { [weak self] in self?.pin() }
-        viewModel.onCopy = { [weak self] in self?.copyImage() }
-        viewModel.onSave = { [weak self] in self?.save() }
+        viewModel.onCopy = { [weak self] in self?.export(.copy) }
+        viewModel.onSave = { [weak self] in self?.export(.save) }
         viewModel.onOCR = { [weak self] in self?.ocr() }
         viewModel.onTranslate = { [weak self] in self?.translate() }
         viewModel.onBlur = { [weak self] in self?.blur() }
@@ -77,6 +78,7 @@ final class CaptureResultToolbarController: NSObject {
         }
         releaseTask?.cancel()
         releaseTask = nil
+        cancelExport()
         self.asset = asset
         viewModel.modeTitle = asset.previewTitle
         viewModel.dimensionText = "\(asset.pixelWidth) × \(asset.pixelHeight)"
@@ -119,18 +121,23 @@ final class CaptureResultToolbarController: NSObject {
         }
     }
 
-    private func copyImage() {
-        guard let asset else { return }
-        guard resultActions.copyImage(asset: asset) else { return }
-        dismissPanel()
-        onTourAction?(.copy)
+    private func export(_ action: ResultActions.ExportAction) {
+        guard let asset, exportTask == nil else { return }
+        if action == .save { panel?.level = .normal }
+        exportTask = Task { [weak self, resultActions] in
+            let success = await resultActions.exportImage(asset, document: .init(), action: action)
+            guard !Task.isCancelled, let self, self.asset?.id == asset.id else { return }
+            exportTask = nil
+            panel?.level = .floating
+            guard success else { return }
+            dismissPanel()
+            onTourAction?(action == .copy ? .copy : .save)
+        }
     }
 
-    private func save() {
-        guard let asset else { return }
-        dismissPanel()
-        onTourAction?(.save)
-        resultActions.saveImage(asset: asset)
+    private func cancelExport() {
+        exportTask?.cancel()
+        exportTask = nil
     }
 
     private func pin() {
@@ -165,6 +172,7 @@ final class CaptureResultToolbarController: NSObject {
     }
 
     private func dismissPanel() {
+        cancelExport()
         viewModel.guide.dismiss()
         panel?.orderOut(nil)
         loadTask?.cancel()
@@ -246,9 +254,9 @@ final class CaptureResultToolbarController: NSObject {
         panel.actionHandler = { [weak self] shortcut in
             guard let self else { return }
             switch shortcut {
-            case .copy: self.copyImage()
+            case .copy: self.export(.copy)
             case .pin: self.pin()
-            case .save: self.save()
+            case .save: self.export(.save)
             case .ocr: self.ocr()
             case .translate: self.translate()
             case .blur: self.blur()

@@ -11,6 +11,13 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
     private var originalTextView: NSTextView?
     private(set) var layoutPicker: NSSegmentedControl?
     private let layoutItem = NSToolbarItem(itemIdentifier: .init("ocr.layout"))
+    private var recognized: OCRTextLayout.Output?
+    // Edited text must never be paired with stale screenshot coordinates.
+    var currentBounds: [CGRect]? {
+        guard let recognized else { return nil }
+        if showingSmart { return originalText == recognized.smart ? recognized.smartBounds : nil }
+        return originalText == recognized.original ? recognized.originalBounds : nil
+    }
     private var originalDraft = ""
     private var smartDraft = ""
     private var showingSmart = true
@@ -59,6 +66,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         let panel = makePanelIfNeeded()
         isRecognizing = false
         resetLayouts(hasResult: true)
+        recognized = output
         originalDraft = output.original
         smartDraft = output.smart
         originalText = smartDraft
@@ -76,6 +84,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
     }
 
     private func resetLayouts(hasResult: Bool = false) {
+        recognized = nil
         originalDraft = ""
         smartDraft = ""
         originalText = ""

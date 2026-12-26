@@ -14,11 +14,24 @@ public enum AssetStoreError: Error, LocalizedError, Sendable {
     }
 }
 
+/// The readable rows already displayed by a history panel, plus its position in the sorted index.
+public struct AssetHistory: Sendable {
+    public fileprivate(set) var items: [CaptureAsset] = []
+    public fileprivate(set) var hasMore = false
+    public fileprivate(set) var hasRecords = false
+    fileprivate var nextIndex = 0
+    fileprivate var revision: UUID?
+
+    public init() {}
+}
+
 public actor AssetStore {
     public nonisolated let rootURL: URL
     private let indexURL: URL
     private var assets: [UUID: CaptureAsset]
     private let indexReadable: Bool
+    private var historyOrder: [UUID]?
+    private var historyRevision = UUID()
 
     public init() {
         self.init(rootURL: Self.defaultRootURL)
@@ -54,6 +67,11 @@ public actor AssetStore {
                 updated[source]?.hasRedactedExport = true
             }
             try commit(updated)
+            if historyOrder != nil, previous?.createdAt != managed.createdAt {
+                if previous != nil { historyOrder?.removeAll { $0 == managed.id } }
+                let index = insertionIndex(for: managed)
+                historyOrder?.insert(managed.id, at: index)
+            }
             if let previous { cleanupFiles(for: previous, keeping: managed) }
             return managed
         } catch {
@@ -102,20 +120,89 @@ public actor AssetStore {
         var updated = assets
         for item in removed { updated.removeValue(forKey: item.id) }
         try commit(updated)
+        let removedIDs = Set(removed.map(\.id))
+        historyOrder?.removeAll { removedIDs.contains($0) }
         for item in removed { cleanupFiles(for: item) }
-        return Set(removed.map(\.id))
+        return removedIDs
     }
 
+    public func allAssetIDs() -> Set<UUID> { Set(assets.keys) }
+
     public func allAssets() -> [CaptureAsset] {
-        assets.values.sorted { $0.createdAt > $1.createdAt }
+        orderedIDs().compactMap { assets[$0] }
     }
 
     public func recentAssets(limit: Int) -> [CaptureAsset] {
-        Array(allAssets().lazy.filter { asset in
-            guard let file = asset.fileURL else { return false }
-            return FileManager.default.isReadableFile(atPath: file.path)
-                && (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-        }.prefix(max(0, limit)))
+        Array(orderedIDs().lazy.compactMap { self.assets[$0] }.filter(Self.isReadable).prefix(max(0, limit)))
+    }
+
+    /// A normal scroll reads only the next 50 rows. After a mutation, reconcile through the
+    /// previous last row so a new capture never pushes a selected row out of the loaded range.
+    public func history(
+        updating current: AssetHistory, loadMore: Bool = false, recheckFiles: Bool = false
+    ) -> AssetHistory {
+        let pageSize = 50
+        let order = orderedIDs()
+        var result = current
+        if current.revision != historyRevision || recheckFiles {
+            result = AssetHistory()
+            result.revision = historyRevision
+            result.hasRecords = !order.isEmpty
+            if let last = current.items.last {
+                var known = current.items[...]
+                result.items.reserveCapacity(known.count)
+                for id in order {
+                    guard !Task.isCancelled else { return current }
+                    guard let item = assets[id], !Self.newer(last, item) else { break }
+                    result.nextIndex += 1
+                    while let old = known.first, Self.newer(old, item) { known.removeFirst() }
+                    if (!recheckFiles && known.first == item) || Self.isReadable(item) {
+                        result.items.append(item)
+                    }
+                }
+            }
+        }
+        let target = max(pageSize, current.items.count, result.items.count) + (loadMore ? pageSize : 0)
+        while result.nextIndex < order.count, result.items.count < target {
+            guard !Task.isCancelled else { return current }
+            let id = order[result.nextIndex]
+            result.nextIndex += 1
+            if let asset = assets[id], Self.isReadable(asset) { result.items.append(asset) }
+        }
+        result.hasMore = result.nextIndex < order.count
+        return result
+    }
+
+    private static func isReadable(_ asset: CaptureAsset) -> Bool {
+        guard let file = asset.fileURL else { return false }
+        return FileManager.default.isReadableFile(atPath: file.path)
+            && (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+    }
+
+    private static func newer(_ lhs: CaptureAsset, _ rhs: CaptureAsset) -> Bool {
+        lhs.createdAt == rhs.createdAt ? lhs.id < rhs.id : lhs.createdAt > rhs.createdAt
+    }
+
+    private func orderedIDs() -> [UUID] {
+        if let historyOrder { return historyOrder }
+        let order = assets.values.sorted(by: Self.newer).map(\.id)
+        historyOrder = order
+        return order
+    }
+
+    private func insertionIndex(for asset: CaptureAsset) -> Int {
+        let order = orderedIDs()
+        var low = 0
+        var high = order.count
+        while low < high {
+            let mid = (low + high) / 2
+            if let other = assets[order[mid]], Self.newer(other, asset) {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
     }
 
     /// Commit a single index revision before retiring any files. Open pins and editors keep their assets.
@@ -141,6 +228,7 @@ public actor AssetStore {
     }
 
     private func cleanupFiles(for asset: CaptureAsset, keeping keptAsset: CaptureAsset? = nil) {
+        if asset.fileURL != keptAsset?.fileURL { removeCachedThumbnail(for: asset) }
         let keptURLs = Set([keptAsset?.fileURL, keptAsset?.thumbnailURL].compactMap { $0 }.map(\.standardizedFileURL))
         for url in [asset.fileURL, asset.thumbnailURL].compactMap({ $0 }) {
             let standardizedURL = url.standardizedFileURL
@@ -165,6 +253,7 @@ public actor AssetStore {
         let data = try JSONEncoder().encode(Array(updated.values))
         try data.write(to: indexURL, options: .atomic)
         assets = updated
+        historyRevision = UUID()
     }
 
     private static func loadAssets(from indexURL: URL) -> [UUID: CaptureAsset]? {

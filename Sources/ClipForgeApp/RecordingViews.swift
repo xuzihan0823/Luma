@@ -104,6 +104,12 @@ struct RecordingControls: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(status).font(.headline.monospacedDigit())
+                if let warning = model.diskWarning {
+                    Text("磁盘空间不足")
+                        .font(.caption.bold()).foregroundStyle(.orange)
+                        .help(warning + "，请尽快停止并保存录屏。")
+                        .accessibilityLabel(warning)
+                }
                 if let warning = model.audioWarning {
                     HStack(spacing: 4) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)

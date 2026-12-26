@@ -93,7 +93,7 @@ public struct RecordingFile: Sendable {
         let id = UUID().uuidString
         let name = "Luma \(date.string(from: now)) \(id.prefix(6))"
         destination = directory.appendingPathComponent(name + ".mp4")
-        temporary = directory.appendingPathComponent(".\(id).recording.mp4")
+        temporary = directory.appendingPathComponent(".Luma-\(id).recording.mp4")
     }
 
     public func publish() throws {

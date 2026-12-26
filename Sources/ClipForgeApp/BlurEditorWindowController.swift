@@ -211,25 +211,24 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
             guard let self else { return }
             defer { viewModel.isExporting = false }
             do {
-                try await RedactionRenderer.withExportedAsset(asset, document: document) { rendered in
-                    switch action {
-                    case .copy, .save:
-                        let success = action == .copy
-                            ? self.resultActions.copyImage(asset: rendered)
-                            : self.resultActions.saveImage(asset: rendered)
-                        guard success else { return }
-                        if action == .copy { self.showCopyFeedback() }
-                        guard !document.items.isEmpty else { return }
-                        self.resultActions.protectRedactionSource(asset.id)
-                        do {
-                            try await self.assetStore.markRedactionSource(asset.id)
-                            self.onHistoryChanged?()
-                        } catch {
-                            if !Task.isCancelled {
-                                self.showError(title: "打码图已导出，但无法标记历史原图", message: error.localizedDescription)
-                            }
+                switch action {
+                case .copy, .save:
+                    let success = await resultActions.exportImage(asset, document: document,
+                                                                 action: action == .copy ? .copy : .save)
+                    guard success else { return }
+                    if action == .copy && !Task.isCancelled { showCopyFeedback() }
+                    guard !document.items.isEmpty else { return }
+                    resultActions.protectRedactionSource(asset.id)
+                    do {
+                        try await assetStore.markRedactionSource(asset.id)
+                        onHistoryChanged?()
+                    } catch {
+                        if !Task.isCancelled {
+                            showError(title: "打码图已导出，但无法标记历史原图", message: error.localizedDescription)
                         }
-                    case .pin, .done:
+                    }
+                case .pin, .done:
+                    try await RedactionRenderer.withExportedAsset(asset, document: document) { rendered in
                         let result = document.items.isEmpty ? asset : try await self.assetStore.register(rendered)
                         if !document.items.isEmpty { self.resultActions.protectRedactionSource(asset.id) }
                         try Task.checkCancellation()
