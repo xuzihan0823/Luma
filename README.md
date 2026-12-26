@@ -115,7 +115,7 @@ After an interruption, relaunch Luma or choose **恢复未完成的录屏…** f
 
 ## Development and testing
 
-The app is called Luma. The Swift package and executable are named `ClipForge`. Build the static library for your architecture before the first Swift build, after cleaning `.build`, or after changing Rust code.
+The Swift package and executable are both named `Luma`. Build the static library for your architecture before the first Swift build, after cleaning `.build`, or after changing Rust code.
 
 ```bash
 ./build-stitch.sh
@@ -125,8 +125,8 @@ swift test
 
 | Resource | Contents |
 | --- | --- |
-| [ClipForgeApp](Sources/ClipForgeApp/) | Menu bar, windows, permissions, capture, recording, and Vision integration |
-| [ClipForgeCore](Sources/ClipForgeCore/) | Capture sessions, history storage, text layout, translation services, and recording timeline |
+| [LumaApp](Sources/LumaApp/) | Menu bar, windows, permissions, capture, recording, and Vision integration |
+| [LumaCore](Sources/LumaCore/) | Capture sessions, history storage, text layout, translation services, and recording timeline |
 | [Rust engine notes (Chinese)](Rust/README.md) | Stitching, thumbnails, streaming PNG export, Rust tests, and scrolling capture replay |
 | [Tests](Tests/) | Swift tests and scrolling capture replay cases |
 | [Packaging script](build-app.sh) | Build paths, app resources, code signing, and verification |

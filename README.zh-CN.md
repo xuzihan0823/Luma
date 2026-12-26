@@ -113,7 +113,7 @@ cd Luma
 
 ## 开发与测试
 
-应用名为 Luma，Swift 包和可执行文件仍叫 `ClipForge`。首次构建、清理 `.build` 或修改 Rust 源码后，先生成当前架构的静态库。
+Swift 包和可执行文件均命名为 `Luma`。首次构建、清理 `.build` 或修改 Rust 源码后，先生成当前架构的静态库。
 
 ```bash
 ./build-stitch.sh
@@ -123,8 +123,8 @@ swift test
 
 | 入口 | 内容 |
 | --- | --- |
-| [ClipForgeApp](Sources/ClipForgeApp/) | 菜单栏、窗口交互、系统权限、截图、录屏和 Vision 识别 |
-| [ClipForgeCore](Sources/ClipForgeCore/) | 截图会话、历史存储、文字排版、翻译服务和录制时间线 |
+| [LumaApp](Sources/LumaApp/) | 菜单栏、窗口交互、系统权限、截图、录屏和 Vision 识别 |
+| [LumaCore](Sources/LumaCore/) | 截图会话、历史存储、文字排版、翻译服务和录制时间线 |
 | [Rust 引擎说明](Rust/README.md) | 长图拼接、历史缩略图、分条导出 PNG、Rust 测试和长截图回放 |
 | [测试](Tests/) | Swift 测试和长截图回放用例 |
 | [打包脚本](build-app.sh) | 构建目录、应用资源、签名和校验 |

@@ -4,6 +4,8 @@ DerivedData/
 .DS_Store
 ClipForge.app/
 ClipForge.app.zip
+Luma.app/
+Luma.app.zip
 *.dSYM
 *.dSYM.zip
 build/
