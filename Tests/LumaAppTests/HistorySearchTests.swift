@@ -67,12 +67,15 @@ struct HistorySearchTests {
         let settings = ClipboardSettings(defaults: defaults)
         settings.history = true
         settings.imageSearch = true
+        settings.smartSearch = true
         let directory = root.appendingPathComponent("Search")
         let key = SymmetricKey(size: .bits256)
         let store = AssetStore(rootURL: root.appendingPathComponent("Assets"))
         let worker = ClipboardWorker(directory: root.appendingPathComponent("Clips"), key: key)
         let reader = ReadCounter()
-        let index = HistorySearch(directory: directory, key: key, automaticBudget: false) { try await reader.read($0) }
+        let index = HistorySearch(classifier: { _ in [] }, directory: directory, key: key, automaticBudget: false) {
+            try await reader.read($0)
+        }
         let model = ClipboardController(settings: settings, board: board, worker: worker, store: store,
                                         search: index)
         let png = try samplePNG()
@@ -108,7 +111,7 @@ struct HistorySearchTests {
         #expect(model.items.count == 5)
         #expect(await store.allAssets().count == 1)
         let cached = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        #expect(cached.count == 2)
+        #expect(cached.count == 4)
         for url in cached {
             let bytes = try Data(contentsOf: url)
             #expect(bytes.range(of: Data("Docker".utf8)) == nil)
@@ -139,7 +142,7 @@ struct HistorySearchTests {
         await model.searchTask?.value
         #expect(model.items.map(\.id) == [.screenshot(shot.id)])
         let remaining = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        #expect(remaining.count == 1 && remaining.first?.hasPrefix("shot-") == true)
+        #expect(remaining.count == 2 && remaining.allSatisfy { $0.hasPrefix("shot-") })
         let actions = ResultActions(imagePasteboard: board)
         model.copyScreenshot = actions.copyImage
         #expect(ClipboardFormat.write(.text("before selection"), to: board))
@@ -247,7 +250,9 @@ struct HistorySearchTests {
         let worker = ClipboardWorker(directory: root.appendingPathComponent("Clips"), key: key)
         let reader = SearchReader()
         let model = ClipboardController(settings: settings, board: board, worker: worker, store: store,
-            search: HistorySearch(directory: cache, key: key, automaticBudget: false) { _ in await reader.recognize() })
+            search: HistorySearch(classifier: { _ in [] }, directory: cache, key: key, automaticBudget: false) { _ in
+                await reader.recognize()
+            })
         settings.onChange = { [weak model] in model?.applyImageSearchSetting() }
         await model.apply(.open)
         #expect(ClipboardFormat.write(.text("ordinary keyword"), to: board))
@@ -262,6 +267,11 @@ struct HistorySearchTests {
         #expect(await reader.calls == 0)
         #expect(!FileManager.default.fileExists(atPath: cache.path))
         settings.imageSearch = true
+        model.screenshotsChanged()
+        await model.screenshotSync?.value
+        #expect(await reader.calls == 0)
+        #expect(model.indexTransition == nil)
+        settings.smartSearch = true
         await model.indexTransition?.value
         await reader.waitForStart()
         settings.imageSearch = false
@@ -269,7 +279,8 @@ struct HistorySearchTests {
         await reader.finish()
         await model.searchTask?.value
         #expect(model.items.count == 1 && model.remaining == 0 && settings.history)
-        #expect(!FileManager.default.fileExists(atPath: cache.path))
+        let cancelledFiles = (try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? []
+        #expect(!cancelledFiles.contains { $0.hasSuffix(".lumaocr") })
         try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
         let name = try #require(HistorySource.screenshot(shot).cacheName)
         let url = cache.appendingPathComponent(name)
@@ -307,11 +318,12 @@ struct HistorySearchTests {
         let shot = try await store.importClipboardImage(samplePNG())
         let reader = SearchReader()
         let directory = root.appendingPathComponent("Search")
-        let index = HistorySearch(directory: directory, key: SymmetricKey(size: .bits256), automaticBudget: false) {
+        let index = HistorySearch(classifier: { _ in [] }, directory: directory, key: SymmetricKey(size: .bits256), automaticBudget: false) {
             _ in await reader.recognize()
         }
         let settings = ClipboardSettings(defaults: defaults)
         settings.imageSearch = true
+        settings.smartSearch = true
         let model = ClipboardController(settings: settings, board: board, store: store, search: index)
         model.screenshotsChanged()
         await model.screenshotSync?.value
@@ -329,7 +341,7 @@ struct HistorySearchTests {
         await index.waitUntilIdle()
         await model.searchTask?.value
         #expect(model.items.isEmpty && !model.searching)
-        #expect(!FileManager.default.fileExists(atPath: directory.path))
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).isEmpty)
     }
 
     @Test func oversizedTextRemainsSearchableWithoutGrowingTheMemoryTable() async throws {

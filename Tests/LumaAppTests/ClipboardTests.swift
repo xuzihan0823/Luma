@@ -15,22 +15,27 @@ struct ClipboardTests {
         let settings = ClipboardSettings(defaults: defaults)
         let app = LumaAppDelegate(clipboardSettings: settings)
         #expect(!settings.history && !settings.recovery && !settings.imageSearch)
-        for (history, imageSearch, title) in [
-            (false, false, nil), (true, false, L10n.text("剪贴板历史…")),
-            (false, true, L10n.text("搜索截图文字…")), (true, true, L10n.text("全局历史搜索…"))
+        for (smart, ocr, enabled) in [
+            (false, false, false), (true, false, false), (false, true, false), (true, true, true)
         ] {
-            for recovery in [true, false] {
+            settings.smartSearch = smart
+            settings.imageSearch = ocr
+            for (history, recovery) in [(true, false), (true, true), (false, true), (false, false)] {
                 settings.history = history
-                settings.imageSearch = imageSearch
                 settings.recovery = recovery
+                let title = enabled ? L10n.text("全局智能搜索…") : (history ? L10n.text("剪贴板历史…") : nil)
+                #expect(settings.searchAvailable == (history || enabled))
+                #expect(settings.searchTitle == (enabled ? L10n.text("全局智能搜索") : L10n.text("剪贴板历史")))
                 let menu = app.makeMenu()
                 let actions = menu.items.compactMap(\.action)
+                #expect(actions.contains(NSSelectorFromString("showHistoryPanel")))
                 let search = menu.items.first { $0.action == NSSelectorFromString("showHistorySearch") }
                 #expect(search?.title == title)
                 #expect(actions.contains(NSSelectorFromString("recoverHandoff")) == recovery)
                 let reloaded = ClipboardSettings(defaults: defaults)
                 #expect(reloaded.history == history && reloaded.recovery == recovery)
-                #expect(reloaded.imageSearch == imageSearch)
+                #expect(reloaded.imageSearch == ocr && reloaded.smartSearch == smart)
+                #expect(reloaded.globalSearchEnabled == enabled)
             }
         }
     }

@@ -37,16 +37,16 @@ final class ClipboardSettings: ObservableObject {
         }
     }
 
+    var globalSearchEnabled: Bool { smartSearch && imageSearch }
+    var searchAvailable: Bool { history || globalSearchEnabled }
+
     var searchTitle: String {
-        if smartSearch { return history ? L10n.text("全局历史搜索") : L10n.text("搜索图片") }
-        if !imageSearch { return L10n.text("剪贴板历史") }
-        return history ? L10n.text("全局历史搜索") : L10n.text("搜索截图文字")
+        globalSearchEnabled ? L10n.text("全局智能搜索") : L10n.text("剪贴板历史")
     }
 
     var searchMenuTitle: String? {
-        if smartSearch { return history ? L10n.text("全局历史搜索…") : L10n.text("搜索图片…") }
-        if !imageSearch { return history ? L10n.text("剪贴板历史…") : nil }
-        return history ? L10n.text("全局历史搜索…") : L10n.text("搜索截图文字…")
+        guard searchAvailable else { return nil }
+        return globalSearchEnabled ? L10n.text("全局智能搜索…") : L10n.text("剪贴板历史…")
     }
 
     @Published var days: Int {
@@ -111,14 +111,21 @@ struct ClipboardSettingsSection: View {
             }
         }
         Section {
-            Toggle(L10n.text("智能识图"), isOn: $settings.smartSearch)
+            Toggle(isOn: $settings.smartSearch) {
+                Text(L10n.text("智能识图"))
+                Text(L10n.text("在本机为历史中的每张截图和剪贴板图片分类一次，可按“海边”“猫咪”等关键词搜索。"))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Toggle(isOn: $settings.imageSearch) {
+                Text(L10n.text("图片文字搜索"))
+                Text(L10n.text("使用本机文字识别（OCR）扫描历史中的截图和剪贴板图片，可按图中文字搜索。"))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            Text(L10n.text("全局智能搜索"))
         } footer: {
-            Text(L10n.text("在本机空闲时为截图和剪贴板图片分类，可搜索“海边”“猫咪”等关键词。标签加密保存，关闭后停止分类并释放内存索引。"))
-        }
-        Section {
-            Toggle(L10n.text("图片文字搜索"), isOn: $settings.imageSearch)
-        } footer: {
-            Text(L10n.text("在本机后台识别截图和剪贴板历史中的图片文字。关闭后停止识别并释放内存索引，保留加密缓存和手动提取文字功能。"))
+            Text(L10n.text("两项同时开启后，才能使用全局智能搜索。关闭任一项可降低内存占用，此时仅可使用截图历史和已开启的剪贴板历史。"))
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

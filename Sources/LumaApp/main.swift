@@ -525,7 +525,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func configureClipboard() {
-        hotKeyManager.setClipboardEnabled(clipboardSettings.history || clipboardSettings.smartSearch)
+        hotKeyManager.setClipboardEnabled(clipboardSettings.searchAvailable)
         if let clipboard, clipboard.monitoring == clipboardSettings.history {
             clipboard.applyImageSearchSetting()
             return

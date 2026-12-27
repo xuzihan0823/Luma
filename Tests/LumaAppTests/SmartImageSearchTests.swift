@@ -45,7 +45,7 @@ struct SmartImageSearchTests {
         #expect(try !matches("宠物", "cat"))
     }
 
-    @Test func independentSettingsAndScreenshotOnlySearch() async throws {
+    @Test func globalSearchRequiresBothOptionsWithoutClipboardHistory() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -64,10 +64,7 @@ struct SmartImageSearchTests {
         let key = SymmetricKey(size: .bits256)
         let model = ClipboardController(settings: settings, board: board, store: store,
             search: HistorySearch(classifier: { _ in await reader.classify() }, directory: folder,
-                                  key: key, automaticBudget: false, reader: { _ in
-                Issue.record("Smart search must not enable OCR")
-                return ""
-            }))
+                                  key: key, automaticBudget: false, reader: { _ in "wordmark" }))
         settings.onChange = { [weak model] in model?.applyImageSearchSetting() }
         model.screenshotsChanged()
         await model.screenshotSync?.value
@@ -77,8 +74,16 @@ struct SmartImageSearchTests {
         await model.indexTransition?.value
         await model.screenshotSync?.value
         #expect(ClipboardSettings(defaults: defaults).smartSearch)
-        #expect(!settings.imageSearch && !model.monitoring && settings.searchMenuTitle != nil)
+        #expect(!settings.imageSearch && !model.monitoring && settings.searchMenuTitle == nil)
+        #expect(model.indexTransition == nil)
         model.query = "海边"
+        await model.searchTask?.value
+        #expect(model.items.isEmpty && model.remaining == 0)
+        #expect(await reader.calls == 0)
+        settings.imageSearch = true
+        await model.indexTransition?.value
+        await model.screenshotSync?.value
+        #expect(!model.monitoring && settings.searchMenuTitle == L10n.text("全局智能搜索…"))
         // An arriving index batch replaces the debounced query with a refresh.
         for _ in 0..<100 where model.items.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(model.items.map(\.id) == [.screenshot(shot.id)])
@@ -86,7 +91,11 @@ struct SmartImageSearchTests {
         #expect(model.items.first?.excerpt.contains("海边") == true)
         #expect(await reader.calls == 1)
         let name = try #require(HistorySource.screenshot(shot).tagCacheName)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [name])
+        let ocrName = try #require(HistorySource.screenshot(shot).cacheName)
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: folder.path)) == [name, ocrName])
+        model.query = "wordmark"
+        await model.searchTask?.value
+        #expect(model.items.map(\.id) == [.screenshot(shot.id)])
         let cache = folder.appendingPathComponent(name)
         let data = try Data(contentsOf: cache)
         #expect(data.range(of: Data("ocean".utf8)) == nil)
@@ -95,6 +104,8 @@ struct SmartImageSearchTests {
         await model.searchTask?.value
         #expect(model.items.isEmpty && model.remaining == 0 && settings.searchMenuTitle == nil)
         #expect(FileManager.default.fileExists(atPath: cache.path))
+        #expect(settings.imageSearch)
+        model.query = "海边"
         settings.smartSearch = true
         await model.indexTransition?.value
         await model.screenshotSync?.value

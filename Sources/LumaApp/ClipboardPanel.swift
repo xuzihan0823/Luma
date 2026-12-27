@@ -127,7 +127,7 @@ struct ClipboardPanel: View {
                 .font(.system(size: 19, weight: .regular))
                 .foregroundStyle(.secondary)
             TextField(searchPrompt, text: $model.query)
-                .help(settings.imageSearch
+                .help(settings.globalSearchEnabled
                       ? L10n.text("图片文字在本机后台识别，索引加密保存。旧图在空闲时处理，已标记的打码前原图和旧版截图不参与搜索。")
                       : searchPrompt)
                 .focused($searching).textFieldStyle(.plain)
@@ -267,14 +267,11 @@ struct ClipboardPanel: View {
     }
 
     private var searchPrompt: String {
-        if settings.smartSearch {
-            if model.filter == .images || !settings.history { return L10n.text("搜索场景或物体") }
-            if model.filter == nil { return L10n.text("搜索历史、场景或物体") }
+        if model.filter == .images || !settings.history {
+            return settings.globalSearchEnabled ? L10n.text("搜索图片文字、场景或物体") : L10n.text("按日期或截图类型搜索")
         }
-        if model.filter == .images && !settings.imageSearch { return L10n.text("按日期或截图类型搜索") }
         if let filter = model.filter { return filter.title }
-        if !settings.imageSearch { return L10n.text("搜索剪贴板历史") }
-        return settings.history ? L10n.text("搜索剪贴板和截图中的文字") : L10n.text("搜索截图文字")
+        return settings.globalSearchEnabled ? L10n.text("搜索历史、图片文字、场景或物体") : L10n.text("搜索剪贴板历史")
     }
 
     private func row(_ hit: HistoryHit, selected: Bool) -> some View {
