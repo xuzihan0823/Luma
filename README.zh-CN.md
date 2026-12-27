@@ -18,7 +18,7 @@ Luma 常驻 Mac 菜单栏。按下 <kbd>⌃⌘2</kbd> 冻结画面，拖动框�
 
 截图和录屏使用 ScreenCaptureKit，界面使用 AppKit 和 SwiftUI，长截图由 Rust 引擎拼接。文字识别和敏感信息检测都在本机完成。
 
-> **当前状态**　Luma 目前从源码构建。应用可在 macOS 14 及以上运行，Apple 系统翻译需要 macOS 26 及以上和对应的语言包。较早版本可使用本地文字识别和第三方翻译服务。
+> [**下载 Apple 芯片版 Luma**](https://github.com/xuzihan0823/Luma/releases/latest) · 适用于 macOS 14 及以上版本。Apple 系统翻译需要 macOS 26 及以上和对应的语言包。较早版本可使用本地文字识别和第三方翻译服务。
 
 ## 界面预览
 
@@ -76,6 +76,8 @@ Luma 常驻 Mac 菜单栏。按下 <kbd>⌃⌘2</kbd> 冻结画面，拖动框�
 
 ## 安装
 
+使用 Apple 芯片的 Mac 可在 [GitHub Releases](https://github.com/xuzihan0823/Luma/releases/latest) 下载 DMG。打开安装包，将 **Luma** 拖入「应用程序」，再从那里启动。
+
 ### 从源码构建
 
 准备带有 macOS 26 或更新 SDK 的 Xcode、Swift 6 和 Rust 1.88 或更高版本（含 Cargo）。Rust 只在构建时需要。
@@ -91,6 +93,8 @@ cd Luma
 再次打包会替换仓库根目录下的 `Luma.app`。脚本默认使用临时签名，未经过 Apple 公证。经常在本机重建时，建议通过 `CODESIGN_IDENTITY` 指定固定的 Apple Development 签名身份，并保持安装位置不变，减少重复授权。
 
 ### 首次授权
+
+界面语言默认跟随系统。可以在「设置 → 通用 → 界面语言」切换简体中文、繁體中文、English、日本語或 한국어，不影响翻译的源语言和目标语言。
 
 1. 在 Luma 的引导中点「前往系统设置授权」。如果之前选了「稍后设置」，可从菜单栏点击「屏幕录制权限未开启，点此设置…」。
 2. 在「系统设置 → 隐私与安全性」的屏幕录制权限列表中开启 Luma。如果列表里没有它，点「+」选择刚安装的 `Luma.app`。

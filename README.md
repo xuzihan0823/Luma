@@ -18,7 +18,7 @@ Luma lives in the Mac menu bar. Press <kbd>⌃⌘2</kbd> to freeze the screen, t
 
 Luma uses ScreenCaptureKit for capture and recording, AppKit and SwiftUI for the interface, and Rust to stitch scrolling screenshots. Text recognition and sensitive content detection run on your Mac.
 
-> **Current status** — Build Luma from source for macOS 14 or later. Apple Translation requires macOS 26 or later and the relevant language packs. On earlier versions, you can still use local text recognition and third-party translation services.
+> [**Download Luma for Apple silicon**](https://github.com/xuzihan0823/Luma/releases/latest) · macOS 14 or later. Apple Translation requires macOS 26 or later and the relevant language packs. On earlier versions, you can still use local text recognition and third-party translation services.
 
 ## Screenshots
 
@@ -76,6 +76,8 @@ Luma uses ScreenCaptureKit for capture and recording, AppKit and SwiftUI for the
 
 ## Installation
 
+On a Mac with Apple silicon, download the DMG from [GitHub Releases](https://github.com/xuzihan0823/Luma/releases/latest). Open it, drag **Luma** to **Applications**, then launch Luma from there.
+
 ### Build from source
 
 Install Xcode with the macOS 26 SDK or later, Swift 6, and Rust 1.88 or later with Cargo. Rust is only needed at build time.
@@ -92,11 +94,11 @@ Running the script again replaces `Luma.app` in the repository root. By default,
 
 ### First launch
 
-Luma’s interface is in Simplified Chinese. The steps below include the labels you’ll see in the app.
+Luma follows your system language by default. In **Settings → General → Interface Language**, choose Simplified Chinese, Traditional Chinese, English, Japanese, or Korean. This setting leaves your translation languages unchanged.
 
-1. Click **前往系统设置授权** to open System Settings. If you skipped setup earlier, choose **屏幕录制权限未开启，点此设置…** from the Luma menu.
+1. Click **Open System Settings** to open System Settings. If you skipped setup earlier, choose **Screen Recording Access Required…** from the Luma menu.
 2. In **System Settings → Privacy & Security**, open the screen recording permissions list and enable Luma. If it’s missing, click **+** and select the installed `Luma.app`.
-3. Return to Luma and click **重新检查** to check again. If prompted, click **重启以生效** to restart Luma.
+3. Return to Luma and click **Check Again** to check again. If prompted, click **Restart** to restart Luma.
 
 Screenshots only require screen recording permission. Luma requests microphone access when you start a recording with microphone input enabled.
 
@@ -106,13 +108,13 @@ Try pinning a reference while you work. Press <kbd>⌃⌘2</kbd>, drag over the 
 
 | Default shortcut | Menu command | How to use it |
 | --- | --- | --- |
-| <kbd>⌃⌘2</kbd> | Region (区域截图) | Drag to select a region or click a highlighted window. |
-| <kbd>⌃⌘3</kbd> | Display (全屏截图) | Move the pointer to the desired display before pressing the shortcut. |
-| <kbd>⌃⌘4</kbd> | Window (窗口截图) | Point to a window and click to capture it. |
-| <kbd>⌃⌘5</kbd> | Scrolling capture (滚动长截图) | Select a scrollable area and scroll inside the blue outline. |
-| <kbd>⌃⌘6</kbd> | Screen recording (屏幕录制…) | Choose a display, window, or region, then start recording. |
+| <kbd>⌃⌘2</kbd> | Capture Region (区域截图) | Drag to select a region or click a highlighted window. |
+| <kbd>⌃⌘3</kbd> | Capture Full Screen (全屏截图) | Move the pointer to the desired display before pressing the shortcut. |
+| <kbd>⌃⌘4</kbd> | Capture Window (窗口截图) | Point to a window and click to capture it. |
+| <kbd>⌃⌘5</kbd> | Scrolling Capture (滚动长截图) | Select a scrollable area and scroll inside the blue outline. |
+| <kbd>⌃⌘6</kbd> | Record Screen… (屏幕录制…) | Choose a display, window, or region, then start recording. |
 
-`⌃` means Control and `⌘` means Command. If a shortcut conflicts with another app, open **Settings → Shortcuts** (设置 → 快捷键) and click **录入** to record a new combination. All five commands are also available from the menu bar.
+`⌃` means Control and `⌘` means Command. If a shortcut conflicts with another app, open **Settings → Shortcuts** (设置 → 快捷键) and click **Record** to record a new combination. All five commands are also available from the menu bar.
 
 In the screenshot preview or with one screenshot selected in history, press <kbd>⌘C</kbd> to copy, <kbd>⌘S</kbd> to save, <kbd>⌘P</kbd> to pin, <kbd>⌘B</kbd> to redact, <kbd>⌘O</kbd> to extract text, or <kbd>⌘T</kbd> to translate.
 
@@ -128,11 +130,11 @@ Scroll slowly inside the selection and watch the preview. If Luma warns about re
 
 Click **Extract Text** (提取文字) to review the original line breaks or switch to the smart layout. Press <kbd>⌘↩</kbd> to copy the full text. Leave the text window open when translating the same screenshot to use your edits from the current layout.
 
-Choose a service and target language under **Settings → Translation** (设置 → 翻译).
+Choose a service and target language under **Settings → Translate** (设置 → 翻译).
 
-- **Apple Translation** — If a language pack is missing, click **下载语言包…** and follow the prompts.
-- **OpenAI-compatible APIs** — Enter the base URL and API key. Click **添加模型** to pick a model from the list or enter its ID manually. Select a default model and save. Switching models in the translation panel leaves the default unchanged.
-- **Test requests** — **测试翻译** sends sample text. **逐个测试** tests each listed model in turn. Third-party providers may charge for these requests.
+- **Apple Translation** — If a language pack is missing, click **Download Languages…** and follow the prompts.
+- **OpenAI-compatible APIs** — Enter the base URL and API key. Click **Add Model** to pick a model from the list or enter its ID manually. Select a default model and save. Switching models in the translation panel leaves the default unchanged.
+- **Test requests** — **Test Translation** sends sample text. **Test All** tests each listed model in turn. Third-party providers may charge for these requests.
 
 Clicking **Translate** (翻译) on a screenshot starts translation immediately. Luma splits long passages into batches and displays partial results when the model supports streaming. Press <kbd>⌘↩</kbd> in the translation panel to start or stop. Use the bilingual view if you edited the source text or the translation no longer lines up with the image.
 
@@ -152,7 +154,7 @@ Recordings are silent by default and saved to `~/Movies/Luma`. Open **Settings �
 
 The control bar warns you if an audio source stops delivering audio for 5 seconds. Video and other audio sources continue as long as screen capture is running. If you select a microphone and it disconnects, Luma won’t switch to another device automatically.
 
-After an interruption, relaunch Luma or choose **恢复未完成的录屏…** from the menu bar to preview and recover video segments already written to disk. The final segment may be incomplete. Very short recordings may have no recoverable footage.
+After an interruption, relaunch Luma or choose **Recover Recordings…** from the menu bar to preview and recover video segments already written to disk. The final segment may be incomplete. Very short recordings may have no recoverable footage.
 
 ## Development and testing
 
