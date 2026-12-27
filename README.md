@@ -10,7 +10,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.1-b54255?style=flat-square&amp;labelColor=4a5054" alt="License: MITNC-1.1" /></a>
   </p>
   <p>
-    <a href="#installation">Installation</a> · <a href="#quick-start">Quick start</a> · <a href="#user-guide">User guide</a> · <a href="#development-and-testing">Development and testing</a>
+    <a href="#screenshots">Screenshots</a> · <a href="#installation">Installation</a> · <a href="#quick-start">Quick start</a> · <a href="#user-guide">User guide</a> · <a href="#development-and-testing">Development and testing</a>
   </p>
 </div>
 
@@ -19,6 +19,47 @@ Luma lives in the Mac menu bar. Press <kbd>⌃⌘2</kbd> to freeze the screen, t
 Luma uses ScreenCaptureKit for capture and recording, AppKit and SwiftUI for the interface, and Rust to stitch scrolling screenshots. Text recognition and sensitive content detection run on your Mac.
 
 > **Current status** — Build Luma from source for macOS 14 or later. Apple Translation requires macOS 26 or later and the relevant language packs. On earlier versions, you can still use local text recognition and third-party translation services.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/preview-dark.webp">
+        <img src="docs/screenshots/preview-light.webp" alt="A captured page with tools to redact, pin, copy, save, extract text, or translate" width="98%">
+      </picture>
+      <br>
+      <strong>Capture preview</strong>
+    </td>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/translation-dark.webp">
+        <img src="docs/screenshots/translation-light.webp" alt="The same page with Chinese translations in place of the English text" width="100%">
+      </picture>
+      <br>
+      <strong>Image translation</strong>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/redaction-dark.webp">
+        <img src="docs/screenshots/redaction-light.webp" alt="Contact details hidden with pixelation and a solid brush stroke" width="84%">
+      </picture>
+      <br>
+      <strong>Redaction tools</strong>
+    </td>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/history-dark.webp">
+        <img src="docs/screenshots/history-light.webp" alt="Recent screenshots in a sidebar with the selected capture open on the right" width="100%">
+      </picture>
+      <br>
+      <strong>Screenshot history</strong>
+    </td>
+  </tr>
+</table>
 
 ## Features
 

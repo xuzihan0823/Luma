@@ -10,7 +10,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.1-b54255?style=flat-square&amp;labelColor=4a5054" alt="许可证 MITNC-1.1" /></a>
   </p>
   <p>
-    <a href="#安装">安装</a> · <a href="#快速开始">快速开始</a> · <a href="#使用指南">使用指南</a> · <a href="#开发与测试">开发与测试</a>
+    <a href="#界面预览">界面预览</a> · <a href="#安装">安装</a> · <a href="#快速开始">快速开始</a> · <a href="#使用指南">使用指南</a> · <a href="#开发与测试">开发与测试</a>
   </p>
 </div>
 
@@ -19,6 +19,47 @@ Luma 常驻 Mac 菜单栏。按下 <kbd>⌃⌘2</kbd> 冻结画面，拖动框�
 截图和录屏使用 ScreenCaptureKit，界面使用 AppKit 和 SwiftUI，长截图由 Rust 引擎拼接。文字识别和敏感信息检测都在本机完成。
 
 > **当前状态**　Luma 目前从源码构建。应用可在 macOS 14 及以上运行，Apple 系统翻译需要 macOS 26 及以上和对应的语言包。较早版本可使用本地文字识别和第三方翻译服务。
+
+## 界面预览
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/preview-dark.webp">
+        <img src="docs/screenshots/preview-light.webp" alt="湖畔游记截图，底部工具栏可打码、贴图、复制、保存、提取文字或翻译" width="98%">
+      </picture>
+      <br>
+      <strong>截图预览</strong>
+    </td>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/translation-dark.webp">
+        <img src="docs/screenshots/translation-light.webp" alt="同一张湖畔游记截图，中文译文覆盖在英文原文的位置上" width="100%">
+      </picture>
+      <br>
+      <strong>原图翻译</strong>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/redaction-dark.webp">
+        <img src="docs/screenshots/redaction-light.webp" alt="用马赛克遮住联系方式，用纯色画笔涂掉报名编号" width="84%">
+      </picture>
+      <br>
+      <strong>截图打码</strong>
+    </td>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/history-dark.webp">
+        <img src="docs/screenshots/history-light.webp" alt="左侧列出最近的截图，右侧显示选中图片的预览和操作工具栏" width="100%">
+      </picture>
+      <br>
+      <strong>截图历史</strong>
+    </td>
+  </tr>
+</table>
 
 ## 功能
 
