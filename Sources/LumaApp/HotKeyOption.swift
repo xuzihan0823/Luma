@@ -11,6 +11,7 @@ struct HotKeyOption: Hashable, Codable, Sendable {
         self.modifiers = UInt32(modifiers)
     }
 
+    static let commandShiftV = Self(9, cmdKey | shiftKey)
     static let commandShift2 = Self(19, cmdKey | shiftKey)
     static let commandShift3 = Self(20, cmdKey | shiftKey)
     static let commandShift4 = Self(21, cmdKey | shiftKey)

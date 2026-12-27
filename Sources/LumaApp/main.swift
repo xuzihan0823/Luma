@@ -28,6 +28,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var coordinator: CaptureCoordinator!
     private var assetStore: AssetStore!
     let clipboardSettings: ClipboardSettings
+    private var clipboard: ClipboardController?
     private var recoveryTask: Task<Void, Never>?
 
     override convenience init() {
@@ -55,15 +56,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pendingLongCaptureAction: LongCaptureCompletionAction = .preview
     private lazy var historyPanel = CaptureHistoryPanelController(
         store: assetStore, copy: resultActions.copyImage, save: resultActions.saveImage,
-        onAction: { [weak self] asset, action in
-            guard let self else { return }
-            switch action {
-            case .ocr: self.resultActions.recognizeText(asset: asset)
-            case .translate: self.resultActions.translateImage(asset: asset)
-            case .pin: self.pinWindowManager.show(asset: asset)
-            case .blur: self.openBlurEditor(for: asset)
-            }
-        },
+        onAction: { [weak self] asset, action in self?.reuseImage(asset, action) },
         onDelete: { [weak self] ids in try await self?.deleteHistory(ids) ?? [] }
     )
     private var historyTask: Task<Void, Never>?
@@ -146,6 +139,8 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.captureLong()
             case .screenRecording:
                 self.showRecording()
+            case .clipboard:
+                self.showClipboard()
             }
         }
         hotKeyManager.onRegistrationFailure = { command in
@@ -172,8 +167,13 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.recoveryTask?.cancel()
                 self.recoveryTask = nil
             }
+            self.configureClipboard()
             self.refreshMenus()
         }
+        clipboardSettings.onLimitsChanged = { [weak self] in
+            Task { await self?.clipboard?.apply(.trim) }
+        }
+        configureClipboard()
         let existingInstall = UserDefaults.standard.object(forKey: Self.retentionStartKey) != nil
         if !existingInstall {
             UserDefaults.standard.set(Date(), forKey: Self.retentionStartKey)
@@ -225,6 +225,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         recoveryTask?.cancel()
+        clipboard?.stop()
         historyTask?.cancel()
         hotKeyManager.stop()
     }
@@ -254,6 +255,9 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: L10n.text("恢复未完成的录屏…"), action: #selector(recoverRecording), keyEquivalent: "")
         menu.addItem(shortcutWarning)
         menu.addItem(withTitle: L10n.text("截图历史…"), action: #selector(showHistoryPanel), keyEquivalent: "")
+        if clipboardSettings.history {
+            menu.addItem(withTitle: L10n.text("剪贴板历史…"), action: #selector(showClipboard), keyEquivalent: "")
+        }
         if clipboardSettings.recovery {
             menu.addItem(withTitle: L10n.text("一键恢复剪贴板接力"), action: #selector(recoverHandoff), keyEquivalent: "")
         }
@@ -506,6 +510,40 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         blurEditor = editor
         editor.show(asset: asset)
+    }
+
+    private func reuseImage(_ asset: CaptureAsset, _ action: HistoryReuseAction) {
+        switch action {
+        case .ocr: resultActions.recognizeText(asset: asset)
+        case .translate: resultActions.translateImage(asset: asset)
+        case .pin: pinWindowManager.show(asset: asset)
+        case .blur: openBlurEditor(for: asset)
+        }
+    }
+
+    private func configureClipboard() {
+        hotKeyManager.setClipboardEnabled(clipboardSettings.history)
+        guard clipboardSettings.history else {
+            clipboard?.stop()
+            clipboard = nil
+            return
+        }
+        guard clipboard == nil else { return }
+        let controller = ClipboardController(settings: clipboardSettings)
+        controller.onRecover = { [weak self] in self?.recoverHandoff() }
+        controller.onImage = { [weak self] data, action in
+            guard let self else { return }
+            let asset = try await self.assetStore.importClipboardImage(data)
+            try Task.checkCancellation()
+            self.reuseImage(asset, action)
+            self.historyPanel.refreshIfOpen()
+        }
+        clipboard = controller
+        controller.start()
+    }
+
+    @objc private func showClipboard() {
+        clipboard?.show()
     }
 
     @objc private func recoverHandoff() {

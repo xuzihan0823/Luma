@@ -315,7 +315,7 @@ final class SettingsViewModel: ObservableObject {
     func setHotKey(_ option: HotKeyOption, for command: GlobalHotKeyCommand) {
         cancelHotKeyRecording()
         currentHotKeys.set(option, for: command)
-        if currentHotKeys.hasDuplicates {
+        if hotKeyManager.conflicts(currentHotKeys) {
             hotKeyStatus = SettingsFeedback(message: L10n.text("组合键重复，请调整后再保存。"), isError: true)
         } else {
             hotKeyStatus = currentHotKeys == hotKeyManager.preferences ? nil :
@@ -326,7 +326,7 @@ final class SettingsViewModel: ObservableObject {
     func saveHotKeys(to defaults: UserDefaults = .standard) {
         cancelHotKeyRecording()
         let preferences = currentHotKeys
-        guard !preferences.hasDuplicates else {
+        guard !hotKeyManager.conflicts(preferences) else {
             hotKeyStatus = SettingsFeedback(message: L10n.text("每个功能必须使用不同的快捷键。"), isError: true)
             return
         }

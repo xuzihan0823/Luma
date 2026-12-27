@@ -7,6 +7,7 @@ enum GlobalHotKeyCommand: UInt32, CaseIterable {
     case window = 3
     case longCapture = 4
     case screenRecording = 5
+    case clipboard = 6
 }
 
 struct HotKeyPreferences: Codable, Equatable, Sendable {
@@ -14,6 +15,7 @@ struct HotKeyPreferences: Codable, Equatable, Sendable {
     var display: HotKeyOption = .commandControl3
     var window: HotKeyOption = .commandControl4
     var longCapture: HotKeyOption = .commandControl5
+    var clipboard: HotKeyOption = .commandShiftV
     var screenRecording: HotKeyOption = .commandControl6
 
     static let defaults = HotKeyPreferences()
@@ -40,6 +42,7 @@ struct HotKeyPreferences: Codable, Equatable, Sendable {
         case .display: return display
         case .window: return window
         case .longCapture: return longCapture
+        case .clipboard: return clipboard
         case .screenRecording: return screenRecording
         }
     }
@@ -50,6 +53,7 @@ struct HotKeyPreferences: Codable, Equatable, Sendable {
         case .display: display = option
         case .window: window = option
         case .longCapture: longCapture = option
+        case .clipboard: clipboard = option
         case .screenRecording: screenRecording = option
         }
     }
@@ -62,6 +66,7 @@ struct HotKeyPreferences: Codable, Equatable, Sendable {
 extension HotKeyPreferences {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        clipboard = try values.decodeIfPresent(HotKeyOption.self, forKey: .clipboard) ?? .commandShiftV
         region = try values.decode(HotKeyOption.self, forKey: .region)
         display = try values.decode(HotKeyOption.self, forKey: .display)
         window = try values.decode(HotKeyOption.self, forKey: .window)
@@ -114,13 +119,28 @@ final class GlobalHotKeyManager {
         }
     }
 
+    private(set) var clipboardEnabled = false
+    private var activeCommands: [GlobalHotKeyCommand] {
+        GlobalHotKeyCommand.allCases.filter { $0 != .clipboard || clipboardEnabled }
+    }
+
+    func setClipboardEnabled(_ value: Bool) {
+        guard value != clipboardEnabled else { return }
+        clipboardEnabled = value
+        _ = install(preferences, allowPartial: true)
+    }
+
+    func conflicts(_ preferences: HotKeyPreferences) -> Bool {
+        Set(activeCommands.map { preferences.option(for: $0) }).count != activeCommands.count
+    }
+
     func registerDefaults(_ saved: HotKeyPreferences = .load()) {
         _ = install(saved.hasDuplicates ? .defaults : saved, allowPartial: true)
     }
 
     @discardableResult
     func apply(_ preferences: HotKeyPreferences) -> Bool {
-        guard !preferences.hasDuplicates else {
+        guard !conflicts(preferences) else {
             onRegistrationFailure?(.region)
             return false
         }
@@ -133,7 +153,7 @@ final class GlobalHotKeyManager {
             installEventHandler()
             guard eventHandler != nil else {
                 if allowPartial { self.preferences = preferences }
-                unavailable = GlobalHotKeyCommand.allCases
+                unavailable = activeCommands
                 onAvailabilityChanged?()
                 return false
             }
@@ -141,10 +161,10 @@ final class GlobalHotKeyManager {
         var pending: [HotKeyOption: () -> Void] = [:]
         var bindings: [UInt32: GlobalHotKeyCommand] = [:]
         var failed: [GlobalHotKeyCommand] = []
-        for command in GlobalHotKeyCommand.allCases {
+        for command in activeCommands {
             let option = preferences.option(for: command)
             let id = EventHotKeyID(signature: signature, id: option.keyCode | (option.modifiers << 8))
-            if let release = unregister[option] ?? register(option, id) {
+            if pending[option] == nil, let release = unregister[option] ?? register(option, id) {
                 pending[option] = release
                 bindings[id.id] = command
             } else {
