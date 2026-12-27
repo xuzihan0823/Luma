@@ -24,19 +24,23 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     private var lastChange: Int
     private var revision = 0
     private var target: NSRunningApplication?
-    private var window: GlassPanelWindow?
+    private var window: SearchPaletteWindow?
     private(set) var importTask: Task<Void, Never>?
     var onImage: ((Data, HistoryReuseAction) async throws -> Void)?
     var onRecover: (() -> Void)?
     @Published private(set) var entries: [ClipboardEntry] = []
     @Published private(set) var paused = false
     @Published private(set) var importing = false
-    @Published private(set) var message: String?
+    @Published private(set) var message: String? {
+        didSet { if message != oldValue { resizeWindowForContent() } }
+    }
     @Published var query = "" {
         didSet { if query != oldValue { updateSearch() } }
     }
     @Published var selected: HistorySource.ID?
-    @Published private(set) var items: [HistoryHit] = []
+    @Published private(set) var items: [HistoryHit] = [] {
+        didSet { if items.count != oldValue.count { resizeWindowForContent() } }
+    }
     @Published private(set) var searching = false
     @Published private(set) var remaining = 0
     @Published private(set) var incomplete = false
@@ -244,23 +248,44 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         target = NSWorkspace.shared.frontmostApplication
         query = ""
         selected = nil
-        let panel = GlassPanelWindow(title: settings.searchTitle, initialSize: .init(width: 530, height: 450),
-                                     resizable: true, rootView: ClipboardPanel(model: self, settings: settings))
-        panel.contentMinSize = NSSize(width: 470, height: 330)
-        panel.level = .floating
-        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        let size = CGSize(width: SearchPaletteLayout.width,
+                          height: SearchPaletteLayout.windowHeight(itemCount: items.count, hasMessage: message != nil))
+        let panel = SearchPaletteWindow(size: size, rootView: ClipboardPanel(model: self, settings: settings))
         panel.delegate = self
         panel.handleKeyEvent = { [weak self] event in self?.handle(event) ?? false }
         let point = NSEvent.mouseLocation
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) {
-            let bounds = screen.visibleFrame
-            let x = min(max(point.x - panel.frame.width / 2, bounds.minX), bounds.maxX - panel.frame.width)
-            let y = min(max(point.y - panel.frame.height + 52, bounds.minY), bounds.maxY - panel.frame.height)
-            panel.setFrameOrigin(NSPoint(x: x, y: y))
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main {
+            panel.setFrameOrigin(origin(for: size, on: screen.visibleFrame))
         }
         window = panel
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+    }
+
+    private func origin(for size: CGSize, on bounds: CGRect) -> NSPoint {
+        let maxX = max(bounds.minX, bounds.maxX - size.width)
+        let x = min(max((bounds.midX - size.width / 2).rounded(), bounds.minX), maxX)
+        let topInset = min(max(bounds.height * 0.13, 72), 180)
+        let y = max(bounds.maxY - topInset - size.height, bounds.minY)
+        return NSPoint(x: x, y: y)
+    }
+
+    private func resizeWindowForContent() {
+        guard let window, window.attachedSheet == nil else { return }
+        let height = SearchPaletteLayout.windowHeight(itemCount: items.count, hasMessage: message != nil)
+        guard abs(window.frame.height - height) > 0.5 else { return }
+        var frame = window.frame
+        frame.origin.y = frame.maxY - height
+        frame.size.height = height
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || searching {
+            window.setFrame(frame, display: true)
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                window.animator().setFrame(frame, display: true)
+            }
+        }
     }
 
     func windowDidResignKey(_ notification: Notification) {
