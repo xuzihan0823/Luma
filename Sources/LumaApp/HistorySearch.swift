@@ -2,6 +2,22 @@ import CryptoKit
 import Foundation
 import LumaCore
 
+enum HistoryFilter: CaseIterable, Sendable {
+    case favorites, images, links, files
+
+    func includes(_ entry: ClipboardEntry) -> Bool {
+        switch self {
+        case .favorites: return entry.favorite
+        case .images: if case .png = entry.content { return true }
+        case .links: if case .link = entry.content { return true }
+        case .files: if case .files = entry.content { return true }
+        }
+        return false
+    }
+
+    var canMatchImageText: Bool { self == .favorites || self == .images }
+}
+
 enum HistorySource: Sendable, Identifiable {
     enum ID: Hashable, Sendable {
         case clipboard(UUID), screenshot(UUID)
@@ -325,9 +341,12 @@ actor HistorySearch {
         try? FileManager.default.removeItem(at: url)
     }
 
-    func search(_ query: String, entries: [ClipboardEntry], screenshots: [CaptureAsset], imageText: Bool = true) throws -> Batch {
-        let candidates = imageText ? try table?.matches(query) : nil
+    func search(_ query: String, entries: [ClipboardEntry], screenshots: [CaptureAsset],
+                imageText: Bool = true, filter: HistoryFilter? = nil) throws -> Batch {
+        let useIndex = imageText && filter?.canMatchImageText != false
+        let candidates = useIndex ? try table?.matches(query) : nil
         var batch = Batch()
+        let dateFormat = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
         func lookup(_ source: HistorySource) {
             guard let name = source.cacheName else { return }
             guard indexed[name] != nil else {
@@ -343,17 +362,28 @@ actor HistorySearch {
         }
         for entry in entries {
             try Task.checkCancellation()
+            guard filter?.includes(entry) != false else { continue }
             let source = HistorySource.clipboard(entry)
-            if let hit = HistoryHit.match(source, text: entry.label, query: query) {
+            let label = filter == .images ? "\(entry.label) · \(entry.date.formatted(dateFormat))" : entry.label
+            if let hit = HistoryHit.match(source, text: label, query: query) {
                 batch.hits.append(hit)
-            } else if imageText, case .png = entry.content {
+            } else if useIndex, case .png = entry.content {
                 lookup(source)
             }
         }
-        guard imageText else { return batch }
+        guard filter == .images || (filter == nil && imageText) else { return batch }
         for asset in screenshots {
             try Task.checkCancellation()
-            lookup(.screenshot(asset))
+            guard asset.hasRedactedExport != true, let url = asset.fileURL else { continue }
+            let source = HistorySource.screenshot(asset)
+            if filter == .images {
+                let label = "\(asset.previewTitle) · \(asset.createdAt.formatted(dateFormat))"
+                if let hit = HistoryHit.match(source, text: label, query: query) {
+                    if FileManager.default.isReadableFile(atPath: url.path) { batch.hits.append(hit) }
+                    continue
+                }
+            }
+            if useIndex { lookup(source) }
         }
         return batch
     }

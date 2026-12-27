@@ -60,6 +60,10 @@ struct SearchPaletteTests {
             #expect(abs(window.frame.maxY - (bounds.maxY - topInset)) <= 1)
         }
         let top = window.frame.maxY
+        model.toggleFilter(.links)
+        #expect(model.filter == .links && model.items.isEmpty)
+        #expect(window.frame.height == SearchPaletteLayout.barHeight)
+        model.toggleFilter(.links)
         model.query = "  \n\t"
         #expect(window.frame.height == SearchPaletteLayout.barHeight)
         #expect(model.searchTask == nil && model.items.isEmpty)
@@ -85,7 +89,9 @@ struct SearchPaletteTests {
         #expect(model.items.isEmpty && !model.searching)
         #expect(window.frame.height == SearchPaletteLayout.barHeight)
         #expect(window.frame.maxY == top)
+        model.toggleFilter(.favorites)
         window.close()
+        #expect(model.filter == nil)
     }
 
     @Test func contentReportsItsHeightForThePalette() throws {

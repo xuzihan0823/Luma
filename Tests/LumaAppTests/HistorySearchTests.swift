@@ -98,6 +98,14 @@ struct HistorySearchTests {
         #expect(model.items.contains { $0.id == .screenshot(shot.id) })
         #expect(model.items.contains { $0.excerpt.hasSuffix("Docker build") })
         #expect(!model.searching && !model.incomplete)
+        model.toggleFilter(.images)
+        await model.searchTask?.value
+        #expect(model.items.count == 2)
+        #expect(model.items.contains { $0.id == .screenshot(shot.id) })
+        #expect(await reader.reads == 1)
+        model.toggleFilter(.images)
+        await model.searchTask?.value
+        #expect(model.items.count == 5)
         #expect(await store.allAssets().count == 1)
         let cached = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         #expect(cached.count == 2)
@@ -150,6 +158,74 @@ struct HistorySearchTests {
         #expect(model.items.isEmpty)
         await model.screenshotSync?.value
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    @Test func filtersRespectQueryAndSearchImageMetadataWithoutVision() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let settings = ClipboardSettings(defaults: defaults)
+        settings.history = true
+        let store = AssetStore(rootURL: root.appendingPathComponent("Assets"))
+        let worker = ClipboardWorker(directory: root.appendingPathComponent("Clips"), key: SymmetricKey(size: .bits256))
+        let reader = ReadCounter()
+        let index = HistorySearch(directory: root.appendingPathComponent("Search"),
+                                  automaticBudget: false) { try await reader.read($0) }
+        let model = ClipboardController(settings: settings, board: board, worker: worker,
+                                        store: store, search: index, source: { nil })
+        let png = try samplePNG()
+        let shot = try await store.importClipboardImage(png)
+        await model.apply(.open)
+        for item in [ClipContent.text("needle"), .link("https://example.org/needle"),
+                     .files([URL(fileURLWithPath: "/tmp/needle.pdf")]), .png(png)] {
+            #expect(ClipboardFormat.write(item, to: board))
+            await model.poll()
+        }
+        let text = try #require(model.entries.first { $0.content == .text("needle") })
+        await model.apply(.favorite(text.id))
+        model.toggleFilter(.favorites)
+        #expect(model.items.isEmpty && model.searchTask == nil)
+        model.query = "needle"
+        await model.searchTask?.value
+        #expect(model.items.map(\.id) == [.clipboard(text.id)])
+        model.selected = model.items.first?.id
+        model.toggleFilter(.links)
+        #expect(model.selected == nil && model.items.isEmpty)
+        await model.searchTask?.value
+        #expect(model.items.map(\.excerpt) == ["https://example.org/needle"])
+        model.toggleFilter(.favorites)
+        let previous = model.searchTask
+        model.toggleFilter(.files)
+        await previous?.value
+        await model.searchTask?.value
+        #expect(model.items.map(\.excerpt) == ["needle.pdf"])
+        model.toggleFilter(.files)
+        await model.searchTask?.value
+        #expect(model.filter == nil && model.items.count == 3)
+        model.toggleFilter(.images)
+        model.query = shot.previewTitle
+        await model.searchTask?.value
+        #expect(model.items.map(\.id) == [.screenshot(shot.id)])
+        model.query = shot.createdAt.formatted(Date.ISO8601FormatStyle(timeZone: .current).year())
+        await model.searchTask?.value
+        #expect(model.items.count == 2)
+        model.protectedSources = { [shot.id] }
+        model.screenshotsChanged()
+        await model.searchTask?.value
+        #expect(model.items.count == 1)
+        model.protectedSources = { [] }
+        try await store.markRedactionSource(shot.id)
+        model.screenshotsChanged()
+        await model.screenshotSync?.value
+        await model.searchTask?.value
+        #expect(model.items.count == 1 && model.remaining == 0 && !model.incomplete)
+        #expect(await reader.reads == 0)
     }
 
     @Test func optInStopsPendingVisionAndKeepsClipboardSearchAndEncryptedCache() async throws {

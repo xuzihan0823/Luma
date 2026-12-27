@@ -36,6 +36,26 @@ enum SearchPaletteLayout {
     }
 }
 
+private extension HistoryFilter {
+    var symbol: String {
+        switch self {
+        case .favorites: "star"
+        case .images: "photo"
+        case .links: "link"
+        case .files: "folder"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .favorites: L10n.text("搜索收藏")
+        case .images: L10n.text("搜索图片")
+        case .links: L10n.text("搜索链接")
+        case .files: L10n.text("搜索文件")
+        }
+    }
+}
+
 struct ClipboardPanel: View {
     @ObservedObject var model: ClipboardController
     @ObservedObject var settings: ClipboardSettings
@@ -75,15 +95,16 @@ struct ClipboardPanel: View {
             withAnimation(.spring(response: 0.26, dampingFraction: 0.86, blendDuration: 0)) { appeared = true }
         }
         .task {
-            guard !reduceMotion, settings.recovery || settings.history else {
-                revealedActions = 3
+            let count = HistoryFilter.allCases.count
+            guard !reduceMotion, settings.history else {
+                revealedActions = count
                 return
             }
             do {
                 try await Task.sleep(for: .milliseconds(260))
-                for step in 1...3 {
+                for step in 1...count {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) { revealedActions = step }
-                    if step < 3 { try await Task.sleep(for: .milliseconds(55)) }
+                    if step < count { try await Task.sleep(for: .milliseconds(55)) }
                 }
             } catch { return }
         }
@@ -100,18 +121,9 @@ struct ClipboardPanel: View {
     private var searchBar: some View {
         HStack(spacing: SearchPaletteLayout.actionSpacing) {
             searchField
-            if settings.recovery && (reduceMotion || revealedActions >= 1) {
-                actionButton("arrow.triangle.2.circlepath", L10n.text("一键恢复剪贴板接力")) { model.onRecover?() }
-            }
             if settings.history {
-                if reduceMotion || revealedActions >= (settings.recovery ? 2 : 1) {
-                    actionButton(model.paused ? "play.fill" : "pause.fill",
-                                 model.paused ? L10n.text("继续记录") : L10n.text("暂停记录")) { model.togglePause() }
-                }
-                if reduceMotion || revealedActions >= (settings.recovery ? 3 : 2) {
-                    actionButton("trash", L10n.text("清空剪贴板历史和收藏？"), disabled: model.entries.isEmpty) {
-                        clearing = Set(model.entries.map(\.id))
-                    }
+                ForEach(HistoryFilter.allCases.prefix(revealedActions), id: \.self) { filter in
+                    filterButton(filter)
                 }
             }
         }
@@ -149,6 +161,7 @@ struct ClipboardPanel: View {
                 .help(L10n.text("清除搜索"))
                 .accessibilityLabel(L10n.text("清除搜索"))
             }
+            if settings.history || settings.recovery { moreMenu }
         }
         .padding(.horizontal, 20)
         .frame(maxWidth: .infinity)
@@ -235,22 +248,54 @@ struct ClipboardPanel: View {
         .frame(height: SearchPaletteLayout.footerHeight)
     }
 
-    private func actionButton(_ symbol: String, _ label: String, disabled: Bool = false,
-                              perform: @escaping () -> Void) -> some View {
-        Button(action: perform) {
-            Image(systemName: symbol)
+    private func filterButton(_ filter: HistoryFilter) -> some View {
+        let active = model.filter == filter
+        return Button {
+            model.toggleFilter(filter)
+            searching = true
+        } label: {
+            Image(systemName: filter.symbol)
+                .symbolVariant(active ? .fill : .none)
                 .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(Color(nsColor: .labelColor))
+                .foregroundStyle(active ? Color.accentColor : Color(nsColor: .labelColor))
                 .frame(width: SearchPaletteLayout.actionSize, height: SearchPaletteLayout.actionSize)
                 .contentShape(Circle())
-                .modifier(SpotlightGlassSurface(shape: Circle(), interactive: true, id: symbol, namespace: barGlass))
+                .modifier(SpotlightGlassSurface(shape: Circle(), interactive: true,
+                                                id: filter.symbol, namespace: barGlass))
         }
         .buttonStyle(.plain)
         .transition(.scale(scale: 0.2, anchor: .leading).combined(with: .opacity))
-        .disabled(disabled)
-        .opacity(disabled ? 0.45 : 1)
-        .help(label)
-        .accessibilityLabel(label)
+        .help(filter.title)
+        .accessibilityLabel(filter.title)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            if settings.history {
+                Button(model.paused ? L10n.text("继续记录") : L10n.text("暂停记录"),
+                       systemImage: model.paused ? "play.fill" : "pause.fill") { model.togglePause() }
+            }
+            if settings.recovery {
+                Button(L10n.text("一键恢复剪贴板接力"), systemImage: "arrow.triangle.2.circlepath") { model.onRecover?() }
+            }
+            if settings.history {
+                Divider()
+                Button(L10n.text("清空历史"), systemImage: "trash", role: .destructive) {
+                    clearing = Set(model.entries.map(\.id))
+                }
+                .disabled(model.entries.isEmpty)
+            }
+        } label: {
+            Image(systemName: model.paused ? "pause.fill" : "ellipsis")
+                .frame(width: 18, height: 18)
+        }
+        .menuStyle(.button).menuIndicator(.hidden)
+        .modifier(SettingsGlassButtonModifier(prominent: false))
+        .buttonBorderShape(.circle)
+        .fixedSize()
+        .help(L10n.text("更多操作"))
+        .accessibilityLabel(L10n.text("更多操作"))
     }
 
     private func icon(_ symbol: String, _ label: String, perform: @escaping () -> Void) -> some View {
@@ -260,6 +305,8 @@ struct ClipboardPanel: View {
     }
 
     private var searchPrompt: String {
+        if model.filter == .images && !settings.imageSearch { return L10n.text("按日期或截图类型搜索") }
+        if let filter = model.filter { return filter.title }
         if !settings.imageSearch { return L10n.text("搜索剪贴板历史") }
         return settings.history ? L10n.text("搜索剪贴板和截图中的文字") : L10n.text("搜索截图文字")
     }
