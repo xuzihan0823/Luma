@@ -62,6 +62,7 @@ final class SettingsViewModel: ObservableObject {
     // General
     let historyRetention: HistoryRetention
     let recordingSettings: RecordingSettings
+    let clipboardSettings: ClipboardSettings
     @Published var defaultSaveDirectoryPath: String?
     @Published var generalStatus: SettingsFeedback?
     @Published private(set) var interfaceLanguage: InterfaceLanguage
@@ -139,6 +140,7 @@ final class SettingsViewModel: ObservableObject {
         hotKeyManager: GlobalHotKeyManager,
         historyRetention: HistoryRetention = HistoryRetention(),
         recordingSettings: RecordingSettings = RecordingSettings(),
+        clipboardSettings: ClipboardSettings = ClipboardSettings(),
         keyStore: any TranslationKeyStore = KeychainStore(),
         languageDefaults: UserDefaults = .standard,
         translationDefaults: UserDefaults = .standard,
@@ -148,6 +150,7 @@ final class SettingsViewModel: ObservableObject {
         self.hotKeyManager = hotKeyManager
         self.historyRetention = historyRetention
         self.recordingSettings = recordingSettings
+        self.clipboardSettings = clipboardSettings
         self.keyStore = keyStore
         self.languageDefaults = languageDefaults
         self.interfaceLanguage = InterfaceLanguage.load(from: languageDefaults)
@@ -620,12 +623,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         hotKeyManager: GlobalHotKeyManager,
         historyRetention: HistoryRetention,
         recordingSettings: RecordingSettings = RecordingSettings(),
+        clipboardSettings: ClipboardSettings = ClipboardSettings(),
         onTranslationSettingsChanged: (() -> Void)? = nil
     ) {
         self.init(viewModel: SettingsViewModel(
             hotKeyManager: hotKeyManager,
             historyRetention: historyRetention,
             recordingSettings: recordingSettings,
+            clipboardSettings: clipboardSettings,
             onTranslationSettingsChanged: onTranslationSettingsChanged
         ))
     }
@@ -1013,6 +1018,7 @@ private struct GeneralSettingsTabView: View {
                 Text(L10n.text("点击保存截图（⌘S）时，保存面板会自动定位到这里。"))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            ClipboardSettingsSection(settings: viewModel.clipboardSettings)
             HistoryRetentionSection(retention: viewModel.historyRetention)
         }
         .formStyle(.grouped)

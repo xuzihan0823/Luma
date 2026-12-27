@@ -668,3 +668,11 @@
 "点击遮蔽" = "Click to redact";
 "不倒计时" = "Off";
 "、" = ", ";
+"剪贴板" = "Clipboard";
+"一键恢复剪贴板接力" = "Restart Universal Clipboard";
+"仅在点击菜单栏中的恢复命令时重启本机接力服务，可能短暂中断其他接力任务。" = "Only the menu bar command restarts Handoff on this Mac. Other Handoff tasks may pause briefly.";
+"无法确认本机接力服务，未做更改。请检查两台设备的接力设置。" = "Couldn’t identify the local service. Nothing changed. Check Handoff settings on both devices.";
+"系统未允许重启接力服务。请尝试重新启动 Mac。" = "macOS didn’t allow the restart. Try restarting your Mac.";
+"本机接力服务已重启。请重新拷贝并在另一台设备上粘贴，确认接力是否恢复。" = "Handoff restarted on this Mac. Copy again and paste on the other device to check the connection.";
+"原进程已退出，尚未检测到新进程。请重新拷贝以唤醒接力服务。" = "The previous process exited. No new process has appeared yet. Copy again to wake Handoff.";
+"接力服务未在预期时间内退出。请稍后重试。" = "Handoff didn’t stop in time. Try again later.";

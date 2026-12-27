@@ -27,6 +27,18 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var coordinator: CaptureCoordinator!
     private var assetStore: AssetStore!
+    let clipboardSettings: ClipboardSettings
+    private var recoveryTask: Task<Void, Never>?
+
+    override convenience init() {
+        self.init(clipboardSettings: ClipboardSettings())
+    }
+
+    init(clipboardSettings: ClipboardSettings) {
+        self.clipboardSettings = clipboardSettings
+        super.init()
+    }
+
     private lazy var recordingSettings = RecordingSettings()
     private lazy var recording = RecordingCoordinator(
         settings: recordingSettings,
@@ -90,6 +102,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             hotKeyManager: hotKeyManager,
             historyRetention: historyRetention,
             recordingSettings: recordingSettings,
+            clipboardSettings: clipboardSettings,
             onTranslationSettingsChanged: { [weak self] in
                 self?.resultActions.refreshTranslationSettings()
             }
@@ -153,6 +166,14 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.title = ""
         statusItem.button?.toolTip = "Luma"
         statusItem.menu = makeMenu()
+        clipboardSettings.onChange = { [weak self] in
+            guard let self else { return }
+            if !self.clipboardSettings.recovery {
+                self.recoveryTask?.cancel()
+                self.recoveryTask = nil
+            }
+            self.refreshMenus()
+        }
         let existingInstall = UserDefaults.standard.object(forKey: Self.retentionStartKey) != nil
         if !existingInstall {
             UserDefaults.standard.set(Date(), forKey: Self.retentionStartKey)
@@ -203,6 +224,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.screenParametersObserver = nil
         }
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        recoveryTask?.cancel()
         historyTask?.cancel()
         hotKeyManager.stop()
     }
@@ -232,6 +254,9 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: L10n.text("恢复未完成的录屏…"), action: #selector(recoverRecording), keyEquivalent: "")
         menu.addItem(shortcutWarning)
         menu.addItem(withTitle: L10n.text("截图历史…"), action: #selector(showHistoryPanel), keyEquivalent: "")
+        if clipboardSettings.recovery {
+            menu.addItem(withTitle: L10n.text("一键恢复剪贴板接力"), action: #selector(recoverHandoff), keyEquivalent: "")
+        }
         menu.addItem(NSMenuItem(title: L10n.text("使用引导…"), action: #selector(startGuide), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: L10n.text("设置…"), action: #selector(openSettings), keyEquivalent: ","))
         menu.addItem(NSMenuItem.separator())
@@ -481,6 +506,21 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         blurEditor = editor
         editor.show(asset: asset)
+    }
+
+    @objc private func recoverHandoff() {
+        guard clipboardSettings.recovery, recoveryTask == nil else { return }
+        recoveryTask = Task { [weak self] in
+            guard let result = try? await HandoffRecovery().run(), !Task.isCancelled,
+                  let self, self.clipboardSettings.recovery else { return }
+            self.recoveryTask = nil
+            let alert = NSAlert()
+            alert.alertStyle = result == .restarted ? .informational : .warning
+            alert.messageText = L10n.text("一键恢复剪贴板接力")
+            alert.informativeText = result.message
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
     }
 
     @objc private func openSettings() {
