@@ -31,12 +31,21 @@ final class ClipboardSettings: ObservableObject {
         }
     }
 
+    @Published var smartSearch: Bool {
+        didSet {
+            defaults.set(smartSearch, forKey: "Luma.search.smartImages")
+            onChange?()
+        }
+    }
+
     var searchTitle: String {
+        if smartSearch { return history ? L10n.text("全局历史搜索") : L10n.text("搜索图片") }
         if !imageSearch { return L10n.text("剪贴板历史") }
         return history ? L10n.text("全局历史搜索") : L10n.text("搜索截图文字")
     }
 
     var searchMenuTitle: String? {
+        if smartSearch { return history ? L10n.text("全局历史搜索…") : L10n.text("搜索图片…") }
         if !imageSearch { return history ? L10n.text("剪贴板历史…") : nil }
         return history ? L10n.text("全局历史搜索…") : L10n.text("搜索截图文字…")
     }
@@ -61,6 +70,7 @@ final class ClipboardSettings: ObservableObject {
         self.defaults = defaults
         recovery = defaults.bool(forKey: "Luma.clipboard.recovery")
         history = defaults.bool(forKey: "Luma.clipboard.history")
+        smartSearch = defaults.bool(forKey: "Luma.search.smartImages")
         imageSearch = defaults.bool(forKey: "Luma.search.imageText")
         let days = defaults.integer(forKey: "Luma.clipboard.days")
         self.days = Self.durations.contains(days) ? days : 7
@@ -126,6 +136,11 @@ struct ClipboardSettingsSection: View {
                     Text(L10n.text("可在「快捷键」中更改组合键。上限 64 MB，单条 12 MB。超限或到期时自动清理，收藏除外。"))
                 }
             }
+        }
+        Section {
+            Toggle(L10n.text("智能识图"), isOn: $settings.smartSearch)
+        } footer: {
+            Text(L10n.text("在本机空闲时为截图和剪贴板图片分类，可搜索“海边”“猫咪”等关键词。标签加密保存，关闭后停止分类并释放内存索引。"))
         }
         Section {
             Toggle(L10n.text("图片文字搜索"), isOn: $settings.imageSearch)

@@ -267,6 +267,10 @@ struct ClipboardPanel: View {
     }
 
     private var searchPrompt: String {
+        if settings.smartSearch {
+            if model.filter == .images || !settings.history { return L10n.text("搜索场景或物体") }
+            if model.filter == nil { return L10n.text("搜索历史、场景或物体") }
+        }
         if model.filter == .images && !settings.imageSearch { return L10n.text("按日期或截图类型搜索") }
         if let filter = model.filter { return filter.title }
         if !settings.imageSearch { return L10n.text("搜索剪贴板历史") }
@@ -295,6 +299,9 @@ struct ClipboardPanel: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(highlighted(hit.excerpt)).lineLimit(2).multilineTextAlignment(.leading)
                         HStack(spacing: 6) {
+                            if hit.isClassification {
+                                Label(L10n.text("智能识图"), systemImage: "tag")
+                            }
                             switch hit.source {
                             case .clipboard: Text(L10n.text("剪贴板"))
                             case .screenshot(let asset): Text(asset.previewTitle)

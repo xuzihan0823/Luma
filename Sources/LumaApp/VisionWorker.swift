@@ -15,10 +15,12 @@ actor VisionWorker {
         case recognize(URL, startup: Bool)
         case detect(URL, cold: Bool)
         case index(file: URL?, png: Data?)
+        case classify(file: URL?, png: Data?)
     }
 
     enum Reply: Codable {
         case text(String)
+        case tags([String])
         case ready
         case progress
         case provisional([OCRLine])
@@ -93,7 +95,7 @@ actor VisionWorker {
         let limit: Duration
         switch request {
         case .prime: limit = min(timeout, .seconds(4))
-        case .recognize, .index: limit = timeout
+        case .recognize, .index, .classify: limit = timeout
         case .detect: limit = .seconds(120)
         }
         while true {
@@ -137,7 +139,7 @@ actor VisionWorker {
                 return reply
             }
             // Vision retains model and image buffers. Recycle even during continuous backfill.
-            if case .index = request { indexedImages += 1 }
+            if background { indexedImages += 1 }
             if idleDelay == .zero || !running || indexedImages >= 5 {
                 stop()
             } else {
@@ -206,6 +208,8 @@ actor VisionWorker {
                             }
                             if !lines.isEmpty { hasRecognizedText = true }
                             reply = .lines(lines)
+                        case let .classify(file, png):
+                            reply = .tags(try SmartImageClassifier.classify(file: file, png: png))
                         case let .index(file, png):
                             reply = .text(try VisionOCRService.indexText(file: file, png: png) {
                                 try VisionPipe.write(Reply.progress, to: output)

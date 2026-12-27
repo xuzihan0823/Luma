@@ -715,3 +715,8 @@
 "搜索链接" = "Search Links";
 "搜索文件" = "Search Files";
 "按日期或截图类型搜索" = "Search by date or capture type";
+"智能识图" = "Smart Image Search";
+"搜索图片…" = "Search Images…";
+"搜索场景或物体" = "Search scenes or objects";
+"搜索历史、场景或物体" = "Search history, scenes or objects";
+"在本机空闲时为截图和剪贴板图片分类，可搜索“海边”“猫咪”等关键词。标签加密保存，关闭后停止分类并释放内存索引。" = "Classify screenshots and clipboard images locally during idle time. Try “beach” or “cat”. Tags are encrypted. Turning this off stops classification and releases the in-memory index.";

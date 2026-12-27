@@ -204,7 +204,7 @@ struct VisionOCRService: OCRRecognizing {
 
     // A single pass in the expendable background helper. Never fall back to decoding
     // an unbounded full-resolution long capture when thumbnail generation fails.
-    static func indexText(file: URL?, png: Data?, progress: () throws -> Void) throws -> String {
+    static func indexSource(file: URL?, png: Data?) throws -> CGImageSource {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         let source: CGImageSource?
         if let file, file.isFileURL {
@@ -212,7 +212,13 @@ struct VisionOCRService: OCRRecognizing {
         } else if let png, png.count <= ClipboardHistory.maxItemBytes {
             source = CGImageSourceCreateWithData(png as CFData, options)
         } else { throw OCRServiceError.missingFile }
-        guard let source, let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        guard let source else { throw OCRServiceError.unreadableImage }
+        return source
+    }
+
+    static func indexText(file: URL?, png: Data?, progress: () throws -> Void) throws -> String {
+        let source = try indexSource(file: file, png: png)
+        guard let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = info[kCGImagePropertyPixelWidth] as? Int, width > 0,
               let height = info[kCGImagePropertyPixelHeight] as? Int, height > 0 else {
             throw OCRServiceError.unreadableImage

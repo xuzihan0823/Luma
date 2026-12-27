@@ -40,15 +40,18 @@ enum HistorySource: Sendable, Identifiable {
         }
     }
 
+    var cacheName: String? { cacheStem.map { $0 + ".lumaocr" } }
+    var tagCacheName: String? { cacheStem.map { $0 + ".lumatags" } }
+
     // Clipboard entries are immutable by ID. AssetStore assigns a new filename on replacement.
-    var cacheName: String? {
+    fileprivate var cacheStem: String? {
         switch self {
         case .clipboard(let item):
             guard case .png = item.content else { return nil }
-            return "clip-\(item.id).lumaocr"
+            return "clip-\(item.id)"
         case .screenshot(let asset):
             guard asset.hasRedactedExport != true, let url = asset.fileURL else { return nil }
-            return "shot-\(asset.id)-\(url.deletingPathExtension().lastPathComponent).lumaocr"
+            return "shot-\(asset.id)-\(url.deletingPathExtension().lastPathComponent)"
         }
     }
 }
@@ -56,6 +59,7 @@ enum HistorySource: Sendable, Identifiable {
 struct HistoryHit: Identifiable, Sendable {
     let source: HistorySource
     let excerpt: String
+    var isClassification = false
     var id: HistorySource.ID { source.id }
 
     static func match(_ source: HistorySource, text: String, query: String) -> Self? {
@@ -70,6 +74,7 @@ struct HistoryHit: Identifiable, Sendable {
 /// History changes own the indexing queue. A query never starts, waits for or cancels Vision.
 actor HistorySearch {
     typealias Reader = @Sendable (HistorySource) async throws -> String
+    typealias Classifier = @Sendable (HistorySource) async throws -> [String]
     typealias Busy = @MainActor @Sendable () -> Bool
     typealias Notify = @MainActor @Sendable () -> Void
 
@@ -86,6 +91,8 @@ actor HistorySearch {
 
     private let directory: URL
     private let reader: Reader?
+    private let classifier: Classifier?
+    private var tags = ImageTagIndex()
     private let automaticBudget: Bool
     private lazy var budget = HistoryIndexBudget()
     private let started = Date()
@@ -105,26 +112,37 @@ actor HistorySearch {
     private var stopped = false
     private var helper: VisionWorker?
 
-    init(directory: URL = AssetStore.defaultRootURL.deletingLastPathComponent().appendingPathComponent("Search"),
+    init(classifier: Classifier? = nil, directory: URL = AssetStore.defaultRootURL.deletingLastPathComponent().appendingPathComponent("Search"),
          key: SymmetricKey? = nil, automaticBudget: Bool = true, reader: Reader? = nil) {
         self.directory = directory
         self.key = key
         self.automaticBudget = automaticBudget
         self.reader = reader
+        self.classifier = classifier
     }
 
-    private func recognize(_ source: HistorySource) async throws -> String {
-        if let reader { return try await reader(source) }
-        let request: VisionWorker.Request
+    private func recognize(_ source: HistorySource, classify: Bool) async throws -> String {
+        if classify, let classifier { return try await classifier(source).joined(separator: " ") }
+        if !classify, let reader { return try await reader(source) }
+        let file: URL?, png: Data?
         switch source {
-        case .screenshot(let asset): request = .index(file: asset.fileURL, png: nil)
+        case .screenshot(let asset): file = asset.fileURL; png = nil
         case .clipboard(let entry):
             guard case .png(let data) = entry.content else { throw OCRServiceError.unreadableImage }
-            request = .index(file: nil, png: data)
+            file = nil
+            png = data
         }
         let helper = self.helper ?? VisionWorker(idleDelay: .seconds(4), timeout: .seconds(18), background: true)
         self.helper = helper
-        guard case let .text(text) = try await helper.exchange(request) else { throw OCRServiceError.unreadableImage }
+        if classify {
+            guard case let .tags(labels) = try await helper.exchange(.classify(file: file, png: png)) else {
+                throw OCRServiceError.unreadableImage
+            }
+            return labels.joined(separator: " ")
+        }
+        guard case let .text(text) = try await helper.exchange(.index(file: file, png: png)) else {
+            throw OCRServiceError.unreadableImage
+        }
         return text
     }
 
@@ -134,6 +152,7 @@ actor HistorySearch {
         live.removeAll()
         pending.removeAll()
         indexed.removeAll()
+        tags = ImageTagIndex()
         table = nil
         key = nil
         await helper?.stop()
@@ -143,44 +162,49 @@ actor HistorySearch {
     func waitUntilIdle() async { await runner?.value }
 
     func synchronize(clips: [ClipboardEntry]? = nil, screenshots: [CaptureAsset]? = nil,
-                     enabled: Bool = true, busy: @escaping Busy, notify: @escaping Notify) {
+                     enabled: Bool = true, smart: Bool = false, busy: @escaping Busy, notify: @escaping Notify) {
         guard !stopped, !Task.isCancelled else { return }
         let prefix = clips != nil ? "clip-" : "shot-"
         let sources = clips?.map(HistorySource.clipboard) ?? (screenshots ?? []).map(HistorySource.screenshot)
-        // While disabled only remove orphaned cache files. Never load image text, open
-        // the keychain, or retain clipboard images for indexing.
-        if !enabled {
-            guard let files = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
-            let names = Set(sources.compactMap(\.cacheName))
-            for file in files where file.hasPrefix(prefix) && file.hasSuffix(".lumaocr") && !names.contains(file) {
-                removeCache(file)
+        // A settings change replaces this actor. Restore only enabled indexes, but
+        // remove orphaned files for both kinds even while recognition is disabled.
+        if (!enabled && !smart) || restored.insert(prefix).inserted,
+           let files = try? FileManager.default.contentsOfDirectory(atPath: directory.path) {
+            let valid = Set(sources.compactMap(\.cacheStem))
+            for name in files where name.hasPrefix(prefix) {
+                let isTag = name.hasSuffix(".lumatags")
+                guard isTag || name.hasSuffix(".lumaocr") else { continue }
+                let original = String(name.dropLast(isTag ? ".lumatags".count : ".lumaocr".count))
+                if !valid.contains(original) { removeCache(name) }
+                else if isTag ? smart : enabled { onDisk.insert(name) }
             }
-            return
         }
+        guard enabled || smart else { return }
         var incoming = Set<String>()
         var changed = false
-        for source in sources {
-            guard let name = source.cacheName else { continue }
+        func track(_ name: String, _ source: HistorySource) {
             incoming.insert(name)
             if live[name] == nil { changed = true }
             live[name] = source
         }
+        for source in sources {
+            guard let stem = source.cacheStem else { continue }
+            if enabled { track(stem + ".lumaocr", source) }
+            if smart { track(stem + ".lumatags", source) }
+        }
         let deleted = live.keys.filter { $0.hasPrefix(prefix) && !incoming.contains($0) }
         for name in deleted {
-            live[name] = nil
+            let removed = live.removeValue(forKey: name)
             indexed[name] = nil
             overflow.remove(name)
             failed.remove(name)
             retried.remove(name)
             onDisk.remove(name)
-            table?.remove(name)
+            if name.hasSuffix(".lumatags") { tags.remove(name) } else { table?.remove(name) }
             removeCache(name)
-        }
-        if restored.insert(prefix).inserted,
-           let files = try? FileManager.default.contentsOfDirectory(atPath: directory.path) {
-            for name in files where name.hasPrefix(prefix) && name.hasSuffix(".lumaocr") {
-                if incoming.contains(name) { onDisk.insert(name) } else { removeCache(name) }
-            }
+            // A disabled sibling cache may still exist from an earlier session.
+            if let base = removed?.cacheName, !enabled { removeCache(base) }
+            if let sibling = removed?.tagCacheName, !smart { removeCache(sibling) }
         }
         if live.isEmpty { table = nil }
         guard changed || !deleted.isEmpty else { return }
@@ -204,7 +228,7 @@ actor HistorySearch {
 
     private func run(busy: Busy, notify: @escaping Notify) async {
         defer { if !Task.isCancelled { runner = nil } }
-        // Rehydrate existing records before considering any expensive OCR, including on battery.
+        // Rehydrate existing records before considering any expensive recognition, including on battery.
         var lastNotification = ContinuousClock.now
         var changed = false
         while !Task.isCancelled, let name = pending.last, let source = live[name] {
@@ -250,15 +274,19 @@ actor HistorySearch {
             let begin = ContinuousClock.now
             var retry = false
             do {
-                let digest = try await Self.digest(source)
+                let classify = name.hasSuffix(".lumatags")
+                let sibling = classify ? source.cacheName : source.tagCacheName
+                let digest: Data
+                if let sibling, let known = indexed[sibling], !known.isEmpty { digest = known }
+                else { digest = try await Self.digest(source) }
                 try Task.checkCancellation()
                 guard live[name] != nil else { continue }
                 let text: String
-                if let duplicate = indexed.first(where: { $0.value == digest })?.key,
+                if let duplicate = indexed.first(where: { $0.value == digest && $0.key.hasSuffix(".lumatags") == classify })?.key,
                    let record = cached(duplicate) {
                     text = record.text
                 } else {
-                    text = try await recognize(source)
+                    text = try await recognize(source, classify: classify)
                 }
                 try Task.checkCancellation()
                 guard live[name] != nil else { continue }
@@ -289,6 +317,10 @@ actor HistorySearch {
 
     private func insert(_ record: Record, name: String) {
         indexed[name] = record.digest
+        if name.hasSuffix(".lumatags") {
+            tags.insert(record.text, name: name)
+            return
+        }
         if table == nil { table = HistoryTextIndex() }
         if table?.insert(record.text, name: name) != true { overflow.insert(name) }
     }
@@ -342,23 +374,41 @@ actor HistorySearch {
     }
 
     func search(_ query: String, entries: [ClipboardEntry], screenshots: [CaptureAsset],
-                imageText: Bool = true, filter: HistoryFilter? = nil) throws -> Batch {
-        let useIndex = imageText && filter?.canMatchImageText != false
-        let candidates = useIndex ? try table?.matches(query) : nil
+                imageText: Bool = true, smart: Bool = false, filter: HistoryFilter? = nil) throws -> Batch {
+        let useText = imageText && filter?.canMatchImageText != false
+        let useTags = smart && filter?.canMatchImageText != false
+        let useIndex = useText || useTags
+        let matchingTags = useTags ? try tags.matches(query) : []
+        let candidates = useText ? try table?.matches(query) : nil
         var batch = Batch()
         let dateFormat = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
         func lookup(_ source: HistorySource) {
-            guard let name = source.cacheName else { return }
-            guard indexed[name] != nil else {
-                if failed.contains(name) { batch.incomplete = true } else { batch.remaining += 1 }
-                return
+            guard let stem = source.cacheStem else { return }
+            var waiting = false
+            func indexedResult(_ key: String) -> Bool {
+                if indexed[key] != nil { return true }
+                if failed.contains(key) { batch.incomplete = true } else { waiting = true }
+                return false
             }
-            guard candidates?.contains(name) != false || overflow.contains(name) else { return }
+            var hit: HistoryHit?
+            if useTags {
+                let key = stem + ".lumatags"
+                if indexedResult(key), let label = tags.excerpt(name: key, matching: matchingTags) {
+                    hit = HistoryHit(source: source, excerpt: label, isClassification: true)
+                }
+            }
+            let name = stem + ".lumaocr"
+            if useText, indexedResult(name), candidates?.contains(name) != false || overflow.contains(name) {
+                if let record = cached(name) {
+                    hit = HistoryHit.match(source, text: record.text, query: query) ?? hit
+                } else { batch.incomplete = true }
+            }
+            if waiting { batch.remaining += 1 }
+            guard let hit else { return }
             if case let .screenshot(asset) = source {
                 guard let url = asset.fileURL, FileManager.default.isReadableFile(atPath: url.path) else { return }
             }
-            guard let record = cached(name) else { batch.incomplete = true; return }
-            if let hit = HistoryHit.match(source, text: record.text, query: query) { batch.hits.append(hit) }
+            batch.hits.append(hit)
         }
         for entry in entries {
             try Task.checkCancellation()
@@ -371,7 +421,7 @@ actor HistorySearch {
                 lookup(source)
             }
         }
-        guard filter == .images || (filter == nil && imageText) else { return batch }
+        guard filter == .images || (filter == nil && useIndex) else { return batch }
         for asset in screenshots {
             try Task.checkCancellation()
             guard asset.hasRedactedExport != true, let url = asset.fileURL else { continue }

@@ -13,7 +13,7 @@ struct HotKeySettingsTabView: View {
                 hotKeyRow(L10n.text("窗口截图"), .window)
                 hotKeyRow(L10n.text("手动长截图"), .longCapture)
                 hotKeyRow(L10n.text("屏幕录制"), .screenRecording)
-                if viewModel.clipboardSettings.history {
+                if viewModel.clipboardSettings.history || viewModel.clipboardSettings.smartSearch {
                     hotKeyRow(viewModel.clipboardSettings.searchTitle, .clipboard)
                 }
             } header: {
