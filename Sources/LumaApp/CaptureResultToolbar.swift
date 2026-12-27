@@ -45,7 +45,7 @@ final class CaptureResultToolbarController: NSObject {
     private let onBlurAsset: ((CaptureAsset) -> Void)?
     private let viewModel = CaptureResultPreviewViewModel()
     private let loader = ResultPreviewLoader()
-    private var loadTask: Task<Void, Never>?
+    private(set) var loadTask: Task<Void, Never>?
     private(set) var exportTask: Task<Void, Never>?
     private var releaseTask: Task<Void, Never>?
     var previewImage: NSImage? { viewModel.previewImage }

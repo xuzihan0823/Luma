@@ -75,8 +75,8 @@ struct TranslationImageSource: Sendable {
 @MainActor
 final class TranslationOverlay: NSScrollView {
     private let canvas = Canvas(frame: .zero)
-    private var loading: Task<Void, Never>?
-    private var pendingRelease: Task<Void, Never>?
+    private(set) var loading: Task<Void, Never>?
+    private(set) var pendingRelease: Task<Void, Never>?
     var onFailure: (() -> Void)?
     var hasImage: Bool { canvas.image != nil }
 

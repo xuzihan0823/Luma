@@ -235,11 +235,9 @@ func captureHistoryPreview() async throws {
     for waitForImage in [true, false] {
         controller.show(asset: asset, onboarding: true)
         let panel = try #require(controller.previewWindow)
+        let load = try #require(controller.loadTask)
         if waitForImage {
-            let deadline = ContinuousClock.now + .seconds(3)
-            while controller.previewImage == nil && ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            await load.value
             #expect(controller.previewImage != nil)
         }
         let escape = try #require(NSEvent.keyEvent(
@@ -247,7 +245,7 @@ func captureHistoryPreview() async throws {
             context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
         ))
         #expect(panel.performKeyEquivalent(with: escape))
-        try await Task.sleep(for: .milliseconds(50))
+        await load.value
         #expect(controller.previewImage == nil)
         #expect(controller.activeAssetID == nil)
     }
@@ -286,23 +284,19 @@ func captureHistoryPreview() async throws {
     let source = TranslationImageSource(id: UUID(), url: fixture.source, bounds: [])
     let overlay = TranslationOverlay()
     overlay.show(source, labels: [])
-    let deadline = ContinuousClock.now + .seconds(3)
-    while !overlay.hasImage && ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(10))
-    }
+    await overlay.loading?.value
     try #require(overlay.hasImage)
     overlay.isHidden = true
     overlay.releaseWhenHidden(after: .milliseconds(10))
+    let eviction = try #require(overlay.pendingRelease)
     overlay.isHidden = false
     overlay.show(source, labels: [])
-    try await Task.sleep(for: .milliseconds(50))
+    await eviction.value
+    #expect(eviction.isCancelled)
     #expect(overlay.hasImage)
     overlay.isHidden = true
     overlay.releaseWhenHidden(after: .zero)
-    let limit = ContinuousClock.now + .seconds(3)
-    while overlay.hasImage && ContinuousClock.now < limit {
-        try await Task.sleep(for: .milliseconds(10))
-    }
+    await overlay.pendingRelease?.value
     #expect(!overlay.hasImage)
 }
 
