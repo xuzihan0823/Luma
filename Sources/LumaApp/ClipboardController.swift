@@ -7,6 +7,13 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     let settings: ClipboardSettings
     private let board: NSPasteboard
     private let worker: ClipboardWorker
+    let store: AssetStore?
+    private let search: HistorySearch
+    private(set) var searchTask: Task<Void, Never>?
+    private(set) var pruning: Task<Void, Never>?
+    var copyScreenshot: HistoryAction?
+    var reuseScreenshot: HistoryReuseHandler?
+    var protectedSources: () -> Set<UUID> = { [] }
     private let source: () -> String?
     private var monitor: Task<Void, Never>?
     private var reading: Task<Void, Never>?
@@ -14,25 +21,39 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     private var revision = 0
     private var target: NSRunningApplication?
     private var window: GlassPanelWindow?
-    private var importTask: Task<Void, Never>?
+    private(set) var importTask: Task<Void, Never>?
     var onImage: ((Data, HistoryReuseAction) async throws -> Void)?
     var onRecover: (() -> Void)?
     @Published private(set) var entries: [ClipboardEntry] = []
     @Published private(set) var paused = false
     @Published private(set) var importing = false
     @Published private(set) var message: String?
-    @Published var query = ""
-    @Published var selected: UUID?
+    @Published var query = "" {
+        didSet { if query != oldValue { updateSearch() } }
+    }
+    @Published var selected: HistorySource.ID?
+    @Published private(set) var items: [HistoryHit] = []
+    @Published private(set) var searching = false
+    @Published private(set) var remaining = 0
+    @Published private(set) var incomplete = false
+
+    var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var title: String { settings.history ? L10n.text("全局历史搜索") : L10n.text("搜索截图文字") }
 
     init(settings: ClipboardSettings, board: NSPasteboard = .general, worker: ClipboardWorker = ClipboardWorker(),
+         store: AssetStore? = nil, search: HistorySearch = HistorySearch(),
          source: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }) {
         self.settings = settings
         self.board = board
         self.worker = worker
         self.source = source
-        lastChange = board.changeCount
+        self.store = store
+        self.search = search
+        lastChange = settings.history ? board.changeCount : 0
         super.init()
     }
+
+    var monitoring: Bool { monitor != nil }
 
     func start() {
         guard monitor == nil, settings.history else { return }
@@ -62,6 +83,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         window?.close()
         entries = []
         query = ""
+        items = []
     }
 
     func togglePause() {
@@ -106,9 +128,14 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
             guard let result = try await worker.perform(action, days: settings.days, limit: settings.limit),
                   settings.history, !Task.isCancelled, result.revision > revision else { return }
             revision = result.revision
+            let previous = entries
             entries = result.entries
             message = nil
-            if !entries.contains(where: { $0.id == selected }) { selected = nil }
+            if previous != entries { updateSearch() }
+            let liveIDs = Set(entries.map(\.id))
+            if previous.isEmpty || previous.contains(where: { !liveIDs.contains($0.id) }) {
+                await search.pruneClipboard(entries)
+            }
         } catch is CancellationError {
         } catch ClipboardHistory.Failure.full {
             message = L10n.text("收藏已占满容量，请取消部分收藏。")
@@ -117,12 +144,61 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
-    var filtered: [ClipboardEntry] {
-        query.isEmpty ? entries : entries.filter { $0.label.localizedCaseInsensitiveContains(query) }
+    func screenshotsChanged() {
+        guard let store else { return }
+        if hasQuery { updateSearch() }
+        pruning?.cancel()
+        pruning = Task(priority: .utility) { [search, protectedSources] in
+            let assets = await store.allAssets()
+            let hidden = protectedSources()
+            await search.pruneScreenshots(assets.filter { !hidden.contains($0.id) })
+        }
+    }
+
+    private func updateSearch() {
+        searchTask?.cancel()
+        selected = nil
+        incomplete = false
+        remaining = 0
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clips = settings.history ? entries : []
+        searching = !term.isEmpty
+        guard searching else {
+            items = clips.map(HistoryHit.recent)
+            searchTask = nil
+            return
+        }
+        items = []
+        searchTask = Task(priority: .utility) { [weak self, search, store, protectedSources] in
+            defer { if !Task.isCancelled { self?.searching = false } }
+            do {
+                try await Task.sleep(for: .milliseconds(140))
+                let assets = await store?.allAssets() ?? []
+                try Task.checkCancellation()
+                let hidden = protectedSources()
+                let batch = try await search.search(term, entries: clips,
+                                                    screenshots: assets.filter { !hidden.contains($0.id) })
+                try Task.checkCancellation()
+                self?.items = batch.hits
+                self?.remaining = batch.missing.count
+                for source in batch.missing {
+                    do {
+                        let hit = try await search.recognize(source, query: term)
+                        try Task.checkCancellation()
+                        if let hit { self?.items.append(hit) }
+                    } catch {
+                        try Task.checkCancellation()
+                        self?.incomplete = true
+                    }
+                    self?.remaining -= 1
+                }
+            } catch {
+                if !Task.isCancelled { self?.incomplete = true }
+            }
+        }
     }
 
     func show() {
-        guard settings.history else { return }
         if let window {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -131,7 +207,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         target = NSWorkspace.shared.frontmostApplication
         query = ""
         selected = nil
-        let panel = GlassPanelWindow(title: L10n.text("剪贴板历史"), initialSize: .init(width: 530, height: 450),
+        let panel = GlassPanelWindow(title: title, initialSize: .init(width: 530, height: 450),
                                      resizable: true, rootView: ClipboardPanel(model: self, settings: settings))
         panel.contentMinSize = NSSize(width: 470, height: 330)
         panel.level = .floating
@@ -168,7 +244,6 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
               (window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if flags.isEmpty && event.keyCode == 53 { window?.close(); return true }
-        let items = filtered
         guard !items.isEmpty else { return false }
         let index = items.firstIndex { $0.id == selected } ?? 0
         if flags == .command, let digit = Int(event.charactersIgnoringModifiers ?? ""), (1...9).contains(digit),
@@ -186,12 +261,43 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         return true
     }
 
-    func choose(_ item: ClipboardEntry) {
+    func choose(_ hit: HistoryHit) {
+        switch hit.source {
+        case .clipboard(let entry): choose(entry)
+        case .screenshot(let asset): performScreenshotAction(asset)
+        }
+    }
+
+    func performScreenshotAction(_ asset: CaptureAsset, action: HistoryReuseAction? = nil) {
+        guard let store, !importing else { return }
+        importing = true
+        importTask = Task { [weak self] in
+            let latest = await store.asset(for: asset.id)
+            guard let self, !Task.isCancelled else { return }
+            defer { if !Task.isCancelled { self.importing = false } }
+            guard latest == asset, asset.hasRedactedExport != true, !self.protectedSources().contains(asset.id) else {
+                self.screenshotsChanged()
+                return
+            }
+            if let action {
+                self.window?.close()
+                self.reuseScreenshot?(asset, action)
+            } else if await self.copyScreenshot?(asset) == true, !Task.isCancelled {
+                self.finishCopy()
+            }
+        }
+    }
+
+    private func choose(_ item: ClipboardEntry) {
         guard settings.history, entries.contains(where: { $0.id == item.id }) else { return }
         guard ClipboardFormat.write(item.content, to: board) else {
             message = L10n.text("无法写入系统剪贴板。")
             return
         }
+        finishCopy()
+    }
+
+    private func finishCopy() {
         lastChange = board.changeCount
         window?.close()
         // Return focus so the user can paste manually.

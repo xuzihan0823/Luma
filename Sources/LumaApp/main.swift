@@ -140,7 +140,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .screenRecording:
                 self.showRecording()
             case .clipboard:
-                self.showClipboard()
+                self.showHistorySearch()
             }
         }
         hotKeyManager.onRegistrationFailure = { command in
@@ -255,9 +255,8 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: L10n.text("恢复未完成的录屏…"), action: #selector(recoverRecording), keyEquivalent: "")
         menu.addItem(shortcutWarning)
         menu.addItem(withTitle: L10n.text("截图历史…"), action: #selector(showHistoryPanel), keyEquivalent: "")
-        if clipboardSettings.history {
-            menu.addItem(withTitle: L10n.text("剪贴板历史…"), action: #selector(showClipboard), keyEquivalent: "")
-        }
+        let searchTitle = clipboardSettings.history ? L10n.text("全局历史搜索…") : L10n.text("搜索截图文字…")
+        menu.addItem(withTitle: searchTitle, action: #selector(showHistorySearch), keyEquivalent: "")
         if clipboardSettings.recovery {
             menu.addItem(withTitle: L10n.text("一键恢复剪贴板接力"), action: #selector(recoverHandoff), keyEquivalent: "")
         }
@@ -456,6 +455,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func deleteHistory(_ ids: Set<UUID>) async throws -> Set<UUID> {
         let removed = try await assetStore.remove(ids, keeping: assetsInUse)
+        clipboard?.screenshotsChanged()
         resultActions.forgetRemovedSources(removed)
         await coordinator.restoreLatest(removing: removed)
         return removed
@@ -474,6 +474,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 resultActions.showError(title: L10n.text("清理截图历史失败"), message: error.localizedDescription)
             }
         }
+        clipboard?.screenshotsChanged()
         resultActions.forgetRemovedSources(removed)
         await coordinator.restoreLatest(removing: removed)
         historyPanel.refreshIfOpen()
@@ -523,13 +524,12 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func configureClipboard() {
         hotKeyManager.setClipboardEnabled(clipboardSettings.history)
-        guard clipboardSettings.history else {
-            clipboard?.stop()
-            clipboard = nil
-            return
-        }
-        guard clipboard == nil else { return }
-        let controller = ClipboardController(settings: clipboardSettings)
+        guard clipboard?.monitoring != clipboardSettings.history else { return }
+        clipboard?.stop()
+        let controller = ClipboardController(settings: clipboardSettings, store: assetStore)
+        controller.copyScreenshot = resultActions.copyImage
+        controller.reuseScreenshot = { [weak self] asset, action in self?.reuseImage(asset, action) }
+        controller.protectedSources = { [weak self] in self?.resultActions.redactionSources ?? [] }
         controller.onRecover = { [weak self] in self?.recoverHandoff() }
         controller.onImage = { [weak self] data, action in
             guard let self else { return }
@@ -537,12 +537,13 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try Task.checkCancellation()
             self.reuseImage(asset, action)
             self.historyPanel.refreshIfOpen()
+            self.clipboard?.screenshotsChanged()
         }
         clipboard = controller
         controller.start()
     }
 
-    @objc private func showClipboard() {
+    @objc private func showHistorySearch() {
         clipboard?.show()
     }
 

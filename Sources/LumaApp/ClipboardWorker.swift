@@ -5,12 +5,12 @@ import LumaCore
 import Security
 import UniformTypeIdentifiers
 
-private enum ClipboardKey {
-    static func load(create: Bool) throws -> SymmetricKey {
+enum ClipboardKey {
+    static func load(create: Bool, account: String = "local-history") throws -> SymmetricKey {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "com.clipforge.screenshot.clipboard",
-            kSecAttrAccount as String: "local-history"
+            kSecAttrAccount as String: account
         ]
         var item: CFTypeRef?
         var read = query

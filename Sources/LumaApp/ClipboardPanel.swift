@@ -9,25 +9,28 @@ struct ClipboardPanel: View {
     @State private var clearing: Set<UUID> = []
 
     var body: some View {
-        let items = model.filtered
+        let items = model.items
         VStack(spacing: 10) {
             HStack(spacing: 10) {
-                Text(L10n.text("剪贴板历史")).font(.headline).foregroundStyle(Color(nsColor: .labelColor))
+                Text(model.title).font(.headline).lineLimit(1).foregroundStyle(Color(nsColor: .labelColor))
                 Spacer()
                 if settings.recovery {
                     icon("arrow.triangle.2.circlepath", L10n.text("一键恢复剪贴板接力")) { model.onRecover?() }
                 }
-                icon(model.paused ? "play.fill" : "pause.fill",
-                     model.paused ? L10n.text("继续记录") : L10n.text("暂停记录")) { model.togglePause() }
-                icon("trash", L10n.text("清空历史…")) { clearing = Set(model.entries.map(\.id)) }
-                    .disabled(model.entries.isEmpty)
+                if settings.history {
+                    icon(model.paused ? "play.fill" : "pause.fill",
+                         model.paused ? L10n.text("继续记录") : L10n.text("暂停记录")) { model.togglePause() }
+                    icon("trash", L10n.text("清空剪贴板历史和收藏？")) { clearing = Set(model.entries.map(\.id)) }
+                        .disabled(model.entries.isEmpty)
+                }
             }
             .padding(.leading, 68)
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField(L10n.text("搜索剪贴板历史"), text: $model.query)
+                TextField(settings.history ? L10n.text("搜索剪贴板和截图中的文字") : L10n.text("搜索截图文字"),
+                          text: $model.query)
+                    .help(L10n.text("首次搜索时会在本机识别图片文字并加密保存索引。已标记的打码前原图和旧版截图不参与搜索。"))
                     .focused($searching).textFieldStyle(.plain).foregroundStyle(Color(nsColor: .labelColor))
-                    .onChange(of: model.query) { model.selected = nil }
                 if !model.query.isEmpty {
                     icon("xmark", L10n.text("清除搜索")) { model.query = "" }
                 }
@@ -37,8 +40,7 @@ struct ClipboardPanel: View {
                 Text(message).font(.callout).foregroundStyle(.orange)
             }
             if items.isEmpty {
-                ContentUnavailableView(model.query.isEmpty ? L10n.text("暂无剪贴板历史") : L10n.text("没有匹配的记录"),
-                                       systemImage: "clipboard")
+                ContentUnavailableView(emptyTitle, systemImage: model.hasQuery ? "magnifyingglass" : "text.viewfinder")
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -56,8 +58,17 @@ struct ClipboardPanel: View {
             Divider()
             HStack {
                 if model.importing { ProgressView().controlSize(.small) }
-                Text(model.paused ? L10n.text("已暂停记录") : "\(items.count) / \(settings.limit)")
-                    .foregroundStyle(model.paused ? Color.orange : Color(nsColor: .secondaryLabelColor))
+                if model.searching {
+                    ProgressView().controlSize(.small)
+                    Text(model.remaining > 0 ? L10n.text("待识别 \(model.remaining) 张") : L10n.text("正在搜索…"))
+                } else if model.incomplete {
+                    Text(L10n.text("部分图片识别失败")).foregroundStyle(.orange)
+                } else if model.hasQuery {
+                    Text(L10n.text("\(items.count) 条结果"))
+                } else if settings.history {
+                    Text(model.paused ? L10n.text("已暂停记录") : "\(items.count) / \(settings.limit)")
+                        .foregroundStyle(model.paused ? Color.orange : Color(nsColor: .secondaryLabelColor))
+                }
                 Spacer()
                 Text(L10n.text("回车复制"))
                 Text("⌘ 1–9").foregroundStyle(.secondary)
@@ -83,47 +94,87 @@ struct ClipboardPanel: View {
             .accessibilityLabel(label).help(label)
     }
 
-    private func row(_ entry: ClipboardEntry, selected: Bool) -> some View {
+    private var emptyTitle: String {
+        if model.searching { return L10n.text("正在搜索…") }
+        if model.hasQuery { return L10n.text("没有匹配的记录") }
+        return settings.history ? L10n.text("暂无剪贴板历史") : L10n.text("搜索截图文字")
+    }
+
+    private func row(_ hit: HistoryHit, selected: Bool) -> some View {
         HStack(spacing: 7) {
             Button {
-                model.choose(entry)
+                model.choose(hit)
             } label: {
                 HStack(spacing: 10) {
-                    if case .png(let data) = entry.content {
-                        ClipThumbnail(data: data).frame(width: 44, height: 40)
-                    } else {
-                        Image(systemName: entry.symbol).font(.title3).foregroundStyle(.secondary).frame(width: 32)
+                    switch hit.source {
+                    case .clipboard(let entry):
+                        if case .png(let data) = entry.content {
+                            ClipThumbnail(data: data).frame(width: 44, height: 40)
+                        } else {
+                            Image(systemName: entry.symbol).font(.title3).foregroundStyle(.secondary).frame(width: 32)
+                        }
+                    case .screenshot(let asset):
+                        if let store = model.store {
+                            HistoryImage(asset: asset, store: store, thumbnail: true)
+                                .frame(width: 44, height: 40).clipped().id(asset.fileURL)
+                        }
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(String(entry.label.prefix(220))).lineLimit(2).multilineTextAlignment(.leading)
-                        Text(entry.date, format: .dateTime.month().day().hour().minute())
-                            .font(.caption2).foregroundStyle(.secondary)
+                        Text(highlighted(hit.excerpt)).lineLimit(2).multilineTextAlignment(.leading)
+                        HStack(spacing: 6) {
+                            if model.hasQuery {
+                                switch hit.source {
+                                case .clipboard: Text(L10n.text("剪贴板"))
+                                case .screenshot(let asset): Text(asset.previewTitle)
+                                }
+                            }
+                            Text(hit.source.date, format: .dateTime.month().day().hour().minute())
+                        }.font(.caption2).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, minHeight: 42).contentShape(Rectangle())
             }
             .buttonStyle(.plain).foregroundStyle(Color(nsColor: .labelColor))
-            if case .png = entry.content {
-                Menu {
-                    Section(L10n.text("加入截图历史并…")) {
-                        ForEach(HistoryReuseAction.allCases, id: \.self) { action in
-                            Button(action.title, systemImage: action.symbol) { model.reuse(entry, action: action) }
-                        }
-                    }
-                } label: { Image(systemName: "ellipsis") }
-                .menuStyle(.button).menuIndicator(.hidden)
-                .modifier(SettingsGlassButtonModifier(prominent: false)).controlSize(.small)
-                .accessibilityLabel(L10n.text("加入截图历史并…"))
+            switch hit.source {
+            case .screenshot(let asset):
+                actions(L10n.text("截图历史")) { model.performScreenshotAction(asset, action: $0) }
+            case .clipboard(let entry):
+                if case .png = entry.content {
+                    actions(L10n.text("加入截图历史并…")) { model.reuse(entry, action: $0) }
+                }
+                icon(entry.favorite ? "star.fill" : "star", entry.favorite ? L10n.text("取消收藏") : L10n.text("收藏")) {
+                    Task { await model.apply(.favorite(entry.id)) }
+                }
+                icon("xmark", L10n.text("删除")) { Task { await model.apply(.delete([entry.id])) } }
             }
-            icon(entry.favorite ? "star.fill" : "star", entry.favorite ? L10n.text("取消收藏") : L10n.text("收藏")) {
-                Task { await model.apply(.favorite(entry.id)) }
-            }
-            icon("xmark", L10n.text("删除")) { Task { await model.apply(.delete([entry.id])) } }
         }
         .padding(.horizontal, 8).padding(.vertical, 5)
         .background(selected ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 10))
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func highlighted(_ excerpt: String) -> AttributedString {
+        var text = AttributedString(excerpt)
+        let term = model.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !term.isEmpty, let range = text.range(of: term, options: [.caseInsensitive, .widthInsensitive]) {
+            text[range].inlinePresentationIntent = .stronglyEmphasized
+            text[range].backgroundColor = Color.yellow.opacity(0.3)
+        }
+        return text
+    }
+
+    private func actions(_ title: String, perform: @escaping (HistoryReuseAction) -> Void) -> some View {
+        Menu {
+            Section(title) {
+                ForEach(HistoryReuseAction.allCases, id: \.self) { action in
+                    Button(action.title, systemImage: action.symbol) { perform(action) }
+                }
+            }
+        } label: { Image(systemName: "ellipsis") }
+        .menuStyle(.button).menuIndicator(.hidden)
+        .modifier(SettingsGlassButtonModifier(prominent: false)).controlSize(.small)
+        .accessibilityLabel(title)
     }
 }
 

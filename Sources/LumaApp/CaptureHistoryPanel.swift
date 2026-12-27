@@ -449,7 +449,7 @@ actor HistoryImageLoader {
     }
 }
 
-private struct HistoryImage: View {
+struct HistoryImage: View {
     let asset: CaptureAsset
     let store: AssetStore
     let thumbnail: Bool

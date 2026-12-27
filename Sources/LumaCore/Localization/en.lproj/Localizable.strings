@@ -701,3 +701,13 @@
 "没有匹配的记录" = "No Matching Items";
 "清空剪贴板历史和收藏？" = "Clear clipboard history and favorites?";
 "清除搜索" = "Clear Search";
+"全局历史搜索" = "Search All History";
+"搜索截图文字" = "Search Screenshot Text";
+"搜索剪贴板和截图中的文字" = "Search clipboard and screenshot text";
+"待识别 %lld 张" = "%lld images remaining";
+"正在搜索…" = "Searching…";
+"部分图片识别失败" = "Some images couldn’t be read";
+"%lld 条结果" = "Results: %lld";
+"首次搜索时会在本机识别图片文字并加密保存索引。已标记的打码前原图和旧版截图不参与搜索。" = "On first search, Luma recognizes image text on this Mac and encrypts the index. Originals and earlier screenshots marked as superseded by redactions are excluded.";
+"全局历史搜索…" = "Search All History…";
+"搜索截图文字…" = "Search Screenshot Text…";

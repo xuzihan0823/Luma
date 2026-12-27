@@ -28,7 +28,7 @@ final class ResultActions {
     }
 
     // A pin, preview or latestAsset can still hold a snapshot from before the export.
-    private var redactionSources = Set<UUID>()
+    private(set) var redactionSources = Set<UUID>()
     private let confirmEarlierVersion: @MainActor (CaptureAsset, OriginalAction) -> Bool
     private let imagePasteboard: NSPasteboard
     private let chooseSaveURL: @MainActor (CaptureAsset) -> URL?

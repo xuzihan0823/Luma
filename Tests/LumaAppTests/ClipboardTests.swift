@@ -19,8 +19,10 @@ struct ClipboardTests {
             for recovery in [true, false] {
                 settings.history = history
                 settings.recovery = recovery
-                let actions = app.makeMenu().items.compactMap(\.action)
-                #expect(actions.contains(NSSelectorFromString("showClipboard")) == history)
+                let menu = app.makeMenu()
+                let actions = menu.items.compactMap(\.action)
+                let searchTitle = history ? L10n.text("全局历史搜索…") : L10n.text("搜索截图文字…")
+                #expect(menu.item(withTitle: searchTitle)?.action == NSSelectorFromString("showHistorySearch"))
                 #expect(actions.contains(NSSelectorFromString("recoverHandoff")) == recovery)
                 let reloaded = ClipboardSettings(defaults: defaults)
                 #expect(reloaded.history == history && reloaded.recovery == recovery)
@@ -105,7 +107,9 @@ struct ClipboardTests {
         settings.history = true
         _ = ClipboardFormat.write(.text("before"), to: board)
         let worker = ClipboardWorker(directory: root, key: SymmetricKey(size: .bits256))
-        let model = ClipboardController(settings: settings, board: board, worker: worker, source: { "test.app" })
+        let model = ClipboardController(settings: settings, board: board, worker: worker,
+                                        search: HistorySearch(directory: root.appendingPathComponent("Search")),
+                                        source: { "test.app" })
         await model.apply(.open)
         await model.poll()
         #expect(model.entries.isEmpty)
@@ -125,8 +129,9 @@ struct ClipboardTests {
         await model.poll()
         #expect(model.entries.count == 2)
         model.query = "FIR"
-        let entry = try #require(model.filtered.first)
-        #expect(entry.content == .text("first"))
+        await model.searchTask?.value
+        let entry = try #require(model.items.first)
+        #expect(entry.excerpt == "first")
         let originalIDs = model.entries.map(\.id)
         model.choose(entry)
         #expect(ClipboardFormat.read(board) == .text("first"))

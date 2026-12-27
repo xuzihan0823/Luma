@@ -8,13 +8,16 @@ import Testing
 @Test("The idle status menu opens screenshot history directly without recent capture actions")
 @MainActor func compactStatusMenu() throws {
     _ = NSApplication.shared
-    let delegate = LumaAppDelegate()
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let delegate = LumaAppDelegate(clipboardSettings: ClipboardSettings(defaults: defaults))
     let menu = delegate.makeMenu()
     delegate.menuWillOpen(menu)
     let titles = menu.items.filter { !$0.isHidden && !$0.title.isEmpty }.map(\.title)
     #expect(titles == [
         "区域截图", "全屏截图", "窗口截图", "滚动长截图", "屏幕录制…", "恢复未完成的录屏…",
-        "截图历史…", "使用引导…", "设置…", "退出 Luma"
+        "截图历史…", "搜索截图文字…", "使用引导…", "设置…", "退出 Luma"
     ])
     let history = try #require(menu.item(withTitle: "截图历史…"))
     #expect(history.submenu == nil)
