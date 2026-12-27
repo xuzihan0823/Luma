@@ -708,6 +708,6 @@
 "正在搜索…" = "Searching…";
 "部分图片识别失败" = "Some images couldn’t be read";
 "%lld 条结果" = "Results: %lld";
-"首次搜索时会在本机识别图片文字并加密保存索引。已标记的打码前原图和旧版截图不参与搜索。" = "On first search, Luma recognizes image text on this Mac and encrypts the index. Originals and earlier screenshots marked as superseded by redactions are excluded.";
+"图片文字在本机后台识别，索引加密保存。旧图在空闲时处理，已标记的打码前原图和旧版截图不参与搜索。" = "Luma recognizes image text in the background on this Mac and encrypts the index. Older images are processed when idle. Pre-redaction originals and earlier versions marked as superseded are excluded.";
 "全局历史搜索…" = "Search All History…";
 "搜索截图文字…" = "Search Screenshot Text…";

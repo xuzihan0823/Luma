@@ -10,7 +10,8 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     let store: AssetStore?
     private let search: HistorySearch
     private(set) var searchTask: Task<Void, Never>?
-    private(set) var pruning: Task<Void, Never>?
+    var foregroundBusy: HistorySearch.Busy = { false }
+    private(set) var screenshotSync: Task<Void, Never>?
     var copyScreenshot: HistoryAction?
     var reuseScreenshot: HistoryReuseHandler?
     var protectedSources: () -> Set<UUID> = { [] }
@@ -76,6 +77,8 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func stop() {
+        screenshotSync?.cancel()
+        Task { [search] in await search.stop() }
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         reading?.cancel()
         monitor?.cancel()
@@ -132,9 +135,12 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
             entries = result.entries
             message = nil
             if previous != entries { updateSearch() }
-            let liveIDs = Set(entries.map(\.id))
-            if previous.isEmpty || previous.contains(where: { !liveIDs.contains($0.id) }) {
-                await search.pruneClipboard(entries)
+            func imageIDs(_ items: [ClipboardEntry]) -> Set<UUID> {
+                Set(items.compactMap { if case .png = $0.content { $0.id } else { nil } })
+            }
+            let opening = if case .open = action { true } else { false }
+            if opening || imageIDs(previous) != imageIDs(entries) {
+                await search.synchronize(clips: entries, busy: foregroundBusy, notify: indexChanged)
             }
         } catch is CancellationError {
         } catch ClipboardHistory.Failure.full {
@@ -147,19 +153,29 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     func screenshotsChanged() {
         guard let store else { return }
         if hasQuery { updateSearch() }
-        pruning?.cancel()
-        pruning = Task(priority: .utility) { [search, protectedSources] in
+        screenshotSync?.cancel()
+        screenshotSync = Task(priority: .utility) { [search, protectedSources, foregroundBusy, indexChanged] in
             let assets = await store.allAssets()
             let hidden = protectedSources()
-            await search.pruneScreenshots(assets.filter { !hidden.contains($0.id) })
+            await search.synchronize(screenshots: assets.filter { !hidden.contains($0.id) },
+                                     busy: foregroundBusy, notify: indexChanged)
         }
     }
 
-    private func updateSearch() {
+    private var indexChanged: HistorySearch.Notify {
+        { [weak self] in
+            guard let self, self.hasQuery else { return }
+            self.updateSearch(refresh: true)
+        }
+    }
+
+    private func updateSearch(refresh: Bool = false) {
         searchTask?.cancel()
-        selected = nil
-        incomplete = false
-        remaining = 0
+        if !refresh {
+            selected = nil
+            incomplete = false
+            remaining = 0
+        }
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let clips = settings.history ? entries : []
         searching = !term.isEmpty
@@ -168,30 +184,23 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
             searchTask = nil
             return
         }
-        items = []
+        if !refresh { items = [] }
         searchTask = Task(priority: .utility) { [weak self, search, store, protectedSources] in
             defer { if !Task.isCancelled { self?.searching = false } }
             do {
-                try await Task.sleep(for: .milliseconds(140))
+                if !refresh { try await Task.sleep(for: .milliseconds(100)) }
                 let assets = await store?.allAssets() ?? []
                 try Task.checkCancellation()
                 let hidden = protectedSources()
                 let batch = try await search.search(term, entries: clips,
                                                     screenshots: assets.filter { !hidden.contains($0.id) })
                 try Task.checkCancellation()
-                self?.items = batch.hits
-                self?.remaining = batch.missing.count
-                for source in batch.missing {
-                    do {
-                        let hit = try await search.recognize(source, query: term)
-                        try Task.checkCancellation()
-                        if let hit { self?.items.append(hit) }
-                    } catch {
-                        try Task.checkCancellation()
-                        self?.incomplete = true
-                    }
-                    self?.remaining -= 1
-                }
+                guard let self else { return }
+                if refresh, let selection = self.selected ?? self.items.first?.id,
+                   batch.hits.contains(where: { $0.id == selection }) { self.selected = selection }
+                self.items = batch.hits
+                self.remaining = batch.remaining
+                self.incomplete = batch.incomplete
             } catch {
                 if !Task.isCancelled { self?.incomplete = true }
             }

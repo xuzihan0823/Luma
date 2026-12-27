@@ -29,7 +29,7 @@ struct ClipboardPanel: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField(settings.history ? L10n.text("搜索剪贴板和截图中的文字") : L10n.text("搜索截图文字"),
                           text: $model.query)
-                    .help(L10n.text("首次搜索时会在本机识别图片文字并加密保存索引。已标记的打码前原图和旧版截图不参与搜索。"))
+                    .help(L10n.text("图片文字在本机后台识别，索引加密保存。旧图在空闲时处理，已标记的打码前原图和旧版截图不参与搜索。"))
                     .focused($searching).textFieldStyle(.plain).foregroundStyle(Color(nsColor: .labelColor))
                 if !model.query.isEmpty {
                     icon("xmark", L10n.text("清除搜索")) { model.query = "" }
@@ -60,7 +60,9 @@ struct ClipboardPanel: View {
                 if model.importing { ProgressView().controlSize(.small) }
                 if model.searching {
                     ProgressView().controlSize(.small)
-                    Text(model.remaining > 0 ? L10n.text("待识别 \(model.remaining) 张") : L10n.text("正在搜索…"))
+                    Text(L10n.text("正在搜索…"))
+                } else if model.hasQuery && model.remaining > 0 {
+                    Text(L10n.text("待识别 \(model.remaining) 张"))
                 } else if model.incomplete {
                     Text(L10n.text("部分图片识别失败")).foregroundStyle(.orange)
                 } else if model.hasQuery {

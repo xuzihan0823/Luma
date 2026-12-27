@@ -6,6 +6,7 @@ import ImageIO
 // detector warm, reuse it for a burst of requests, then release the process.
 actor VisionWorker {
     static let argument = "--local-vision-worker"
+    static let indexArgument = "--history-vision-worker"
     static let ocr = VisionWorker()
     static let redaction = VisionWorker(idleDelay: .zero)
 
@@ -13,9 +14,11 @@ actor VisionWorker {
         case prime
         case recognize(URL, startup: Bool)
         case detect(URL, cold: Bool)
+        case index(file: URL?, png: Data?)
     }
 
     enum Reply: Codable {
+        case text(String)
         case ready
         case progress
         case provisional([OCRLine])
@@ -25,7 +28,8 @@ actor VisionWorker {
     }
 
     // Blocking pipe reads must not tie up Swift's cooperative executor.
-    private let queue = DispatchSerialQueue(label: "com.clipforge.vision-worker", qos: .userInitiated)
+    private let queue: DispatchSerialQueue
+    private let background: Bool
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
     private let executable: URL?
@@ -33,11 +37,14 @@ actor VisionWorker {
     private let timeout: Duration
     private let recoveryTimeout: Duration
     private var connection: Connection?
+    private var indexedImages = 0
     private var expiry: Task<Void, Never>?
     var running: Bool { connection?.process.isRunning == true }
 
     init(executable: URL? = Bundle.main.executableURL, idleDelay: Duration = .seconds(20),
-         timeout: Duration = .seconds(8), recoveryTimeout: Duration = .milliseconds(1200)) {
+         timeout: Duration = .seconds(8), recoveryTimeout: Duration = .milliseconds(1200), background: Bool = false) {
+        self.background = background
+        queue = DispatchSerialQueue(label: "com.clipforge.vision-worker", qos: background ? .utility : .userInitiated)
         self.timeout = timeout
         self.recoveryTimeout = recoveryTimeout
         self.executable = executable
@@ -86,7 +93,7 @@ actor VisionWorker {
         let limit: Duration
         switch request {
         case .prime: limit = min(timeout, .seconds(4))
-        case .recognize: limit = timeout
+        case .recognize, .index: limit = timeout
         case .detect: limit = .seconds(120)
         }
         while true {
@@ -117,7 +124,8 @@ actor VisionWorker {
         do {
             if !running {
                 guard let executable else { throw CocoaError(.executableNotLoadable) }
-                connection = try Connection(executable)
+                indexedImages = 0
+                connection = try Connection(executable, background: background)
             }
             guard let connection else { throw CocoaError(.executableNotLoadable) }
             try VisionPipe.write(request, to: connection.input)
@@ -128,7 +136,9 @@ actor VisionWorker {
                 if case .failed = reply { stop() }
                 return reply
             }
-            if idleDelay == .zero || !running {
+            // Vision retains model and image buffers. Recycle even during continuous backfill.
+            if case .index = request { indexedImages += 1 }
+            if idleDelay == .zero || !running || indexedImages >= 5 {
                 stop()
             } else {
                 scheduleExpiry()
@@ -149,16 +159,16 @@ actor VisionWorker {
         let input: FileHandle
         let output: FileHandle
 
-        init(_ executable: URL) throws {
+        init(_ executable: URL, background: Bool) throws {
             let requests = Pipe(), replies = Pipe()
             input = requests.fileHandleForWriting
             output = replies.fileHandleForReading
             process.executableURL = executable
-            process.arguments = [VisionWorker.argument]
+            process.arguments = [background ? VisionWorker.indexArgument : VisionWorker.argument]
             process.standardInput = requests
             process.standardOutput = replies
             process.standardError = FileHandle.nullDevice
-            process.qualityOfService = .userInitiated
+            process.qualityOfService = background ? .utility : .userInitiated
             guard fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else { throw CocoaError(.fileWriteUnknown) }
             try process.run()
         }
@@ -196,6 +206,10 @@ actor VisionWorker {
                             }
                             if !lines.isEmpty { hasRecognizedText = true }
                             reply = .lines(lines)
+                        case let .index(file, png):
+                            reply = .text(try VisionOCRService.indexText(file: file, png: png) {
+                                try VisionPipe.write(Reply.progress, to: output)
+                            })
                         case let .detect(url, cold):
                             guard url.isFileURL,
                                   let source = CGImageSourceCreateWithURL(url as CFURL, nil),

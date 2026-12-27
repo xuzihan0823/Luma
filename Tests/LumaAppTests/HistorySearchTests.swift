@@ -4,7 +4,7 @@ import LumaCore
 import Testing
 @testable import LumaApp
 
-private actor SearchReader: OCRRecognizing {
+private actor SearchReader {
     private(set) var calls = 0
     private var completion: CheckedContinuation<Void, Never>?
     private var start: CheckedContinuation<Void, Never>?
@@ -15,14 +15,26 @@ private actor SearchReader: OCRRecognizing {
 
     func finish() { completion?.resume() }
 
-    func recognize(fileURL: URL) async throws -> [OCRLine] {
+    func recognize() async -> String {
         calls += 1
         start?.resume()
         await withCheckedContinuation { completion = $0 }
-        return [OCRLine(text: "obsolete result", normalizedBounds: .zero, confidence: 1)]
+        return "obsolete result"
     }
+}
 
-    func recognize(image: CGImage) async throws -> [OCRLine] { throw OCRServiceError.unreadableImage }
+private actor ReadCounter {
+    private(set) var reads = 0
+
+    func read(_ source: HistorySource) throws -> String {
+        reads += 1
+        switch source {
+        case .screenshot(let asset): return try VisionOCRService.indexText(file: asset.fileURL, png: nil, progress: {})
+        case .clipboard(let entry):
+            guard case .png(let data) = entry.content else { throw OCRServiceError.unreadableImage }
+            return try VisionOCRService.indexText(file: nil, png: data, progress: {})
+        }
+    }
 }
 
 @MainActor
@@ -35,7 +47,7 @@ struct HistorySearchTests {
         context.fill(CGRect(x: 0, y: 0, width: 780, height: 160))
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        ("Docker Desktop 2026" as NSString).draw(at: NSPoint(x: 40, y: 48),
+        ("Docker Desktop 文字识别 2026" as NSString).draw(at: NSPoint(x: 40, y: 48),
             withAttributes: [.font: NSFont.systemFont(ofSize: 44), .foregroundColor: NSColor.black])
         NSGraphicsContext.restoreGraphicsState()
         let image = try #require(context.makeImage())
@@ -58,10 +70,16 @@ struct HistorySearchTests {
         let key = SymmetricKey(size: .bits256)
         let store = AssetStore(rootURL: root.appendingPathComponent("Assets"))
         let worker = ClipboardWorker(directory: root.appendingPathComponent("Clips"), key: key)
+        let reader = ReadCounter()
+        let index = HistorySearch(directory: directory, key: key, automaticBudget: false) { try await reader.read($0) }
         let model = ClipboardController(settings: settings, board: board, worker: worker, store: store,
-                                        search: HistorySearch(directory: directory, key: key), source: { nil })
+                                        search: index, source: { nil })
         let png = try samplePNG()
         let shot = try await store.importClipboardImage(png)
+        model.screenshotsChanged()
+        await model.screenshotSync?.value
+        await index.waitUntilIdle()
+        #expect(await reader.reads == 1)
         await model.apply(.open)
         let longText = String(repeating: "x", count: 500) + " Docker build"
         for item in [ClipContent.text(longText), .link("https://example.org/Docker"),
@@ -69,7 +87,9 @@ struct HistorySearchTests {
             #expect(ClipboardFormat.write(item, to: board))
             await model.poll()
         }
+        await index.waitUntilIdle()
         #expect(model.items.count == 4)
+        #expect(await reader.reads == 1)
         model.query = "  dOCker "
         await model.searchTask?.value
         #expect(model.items.count == 5)
@@ -83,12 +103,21 @@ struct HistorySearchTests {
             let bytes = try Data(contentsOf: url)
             #expect(bytes.range(of: Data("Docker".utf8)) == nil)
         }
-        let reopened = HistorySearch(directory: directory, key: key)
+        let reopened = HistorySearch(directory: directory, key: key, automaticBudget: false) { try await reader.read($0) }
+        await reopened.synchronize(clips: model.entries, busy: { false }, notify: {})
+        await reopened.synchronize(screenshots: [shot], busy: { false }, notify: {})
+        await reopened.waitUntilIdle()
+        #expect(await reader.reads == 1)
         let hit = try await reopened.search("Desktop", entries: model.entries, screenshots: [shot])
-        #expect(hit.hits.count == 2 && hit.missing.isEmpty)
-        let other = HistorySearch(directory: directory, key: SymmetricKey(size: .bits256))
+        #expect(hit.hits.count == 2 && hit.remaining == 0)
+        let other = HistorySearch(directory: directory, key: SymmetricKey(size: .bits256), automaticBudget: false) {
+            _ in throw OCRServiceError.unreadableImage
+        }
+        await other.synchronize(clips: model.entries, busy: { false }, notify: {})
+        await other.synchronize(screenshots: [shot], busy: { false }, notify: {})
+        await other.waitUntilIdle()
         let miss = try await other.search("Desktop", entries: model.entries, screenshots: [shot])
-        #expect(miss.hits.isEmpty && miss.missing.count == 2)
+        #expect(miss.hits.isEmpty && miss.incomplete)
         let panel = GlassPanelWindow(title: "Test", initialSize: CGSize(width: 470, height: 330),
                                      rootView: ClipboardPanel(model: model, settings: settings))
         panel.alphaValue = 0
@@ -110,7 +139,6 @@ struct HistorySearchTests {
         await model.poll()
         #expect(model.entries.isEmpty)
         settings.history = false
-        model.stop()
         model.query = "Desktop"
         await model.searchTask?.value
         #expect(model.items.map(\.id) == [.screenshot(shot.id)])
@@ -118,7 +146,7 @@ struct HistorySearchTests {
         model.screenshotsChanged()
         await model.searchTask?.value
         #expect(model.items.isEmpty)
-        await model.pruning?.value
+        await model.screenshotSync?.value
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
@@ -136,19 +164,128 @@ struct HistorySearchTests {
         let shot = try await store.importClipboardImage(samplePNG())
         let reader = SearchReader()
         let directory = root.appendingPathComponent("Search")
-        let index = HistorySearch(directory: directory, key: SymmetricKey(size: .bits256), service: reader)
+        let index = HistorySearch(directory: directory, key: SymmetricKey(size: .bits256), automaticBudget: false) {
+            _ in await reader.recognize()
+        }
         let model = ClipboardController(settings: ClipboardSettings(defaults: defaults), board: board,
                                         store: store, search: index)
-        model.query = "obsolete"
-        let pending = model.searchTask
+        model.screenshotsChanged()
+        await model.screenshotSync?.value
         await reader.waitForStart()
+        model.query = "obsolete"
+        await model.searchTask?.value
+        #expect(model.remaining == 1 && !model.searching)
+        model.query = ""
+        #expect(await reader.calls == 1)
         try await store.remove(shot.id)
         model.screenshotsChanged()
         model.query = "different"
+        await model.screenshotSync?.value
         await reader.finish()
-        await pending?.value
+        await index.waitUntilIdle()
         await model.searchTask?.value
         #expect(model.items.isEmpty && !model.searching)
         #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    @Test func oversizedTextRemainsSearchableWithoutGrowingTheMemoryTable() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AssetStore(rootURL: root.appendingPathComponent("Assets"))
+        let shot = try await store.importClipboardImage(samplePNG())
+        let text = String(repeating: "x", count: 132 * 1024) + " final line"
+        let table = try #require(HistoryTextIndex())
+        #expect(!table.insert(text, name: "long"))
+        let index = HistorySearch(directory: root, key: SymmetricKey(size: .bits256), automaticBudget: false) { _ in text }
+        await index.synchronize(screenshots: [shot], busy: { false }, notify: {})
+        await index.waitUntilIdle()
+        let result = try await index.search("final", entries: [], screenshots: [shot])
+        #expect(result.hits.count == 1 && result.remaining == 0)
+    }
+
+    @Test func transientFailureRetriesOnceAndSearchDoesNotRestartFailedWork() async throws {
+        actor Attempts {
+            var count = 0
+            func next() -> Int { count += 1; return count }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AssetStore(rootURL: root.appendingPathComponent("Assets"))
+        let shot = try await store.importClipboardImage(samplePNG())
+        for succeeds in [false, true] {
+            let attempts = Attempts()
+            let index = HistorySearch(directory: root, key: SymmetricKey(size: .bits256), automaticBudget: false) { _ in
+                let attempt = await attempts.next()
+                guard attempt == 2, succeeds else { throw OCRServiceError.timedOut }
+                return "available"
+            }
+            await index.synchronize(screenshots: [shot], busy: { false }, notify: {})
+            await index.waitUntilIdle()
+            for _ in 0..<3 {
+                let batch = try await index.search("available", entries: [], screenshots: [shot])
+                #expect(batch.hits.isEmpty != succeeds && batch.incomplete != succeeds)
+            }
+            #expect(await attempts.count == 2)
+        }
+    }
+
+    @Test func fullTextMatchesShortTermsAndLiteralPunctuation() throws {
+        let index = try #require(HistoryTextIndex())
+        #expect(index.insert("全局搜索 Ｄocker 你好 \"a\" file.log", name: "a"))
+        #expect(index.insert("Docker Compose", name: "b"))
+        #expect(try index.matches("全") == ["a"])
+        #expect(try index.matches("搜索") == ["a"])
+        #expect(try index.matches("全局搜") == ["a"])
+        #expect(try index.matches("docker") == ["a", "b"])
+        #expect(try index.matches("\"a\"") == ["a"])
+        #expect(try index.matches("e.lo") == ["a"])
+        #expect(try index.matches("OR *") == [])
+        index.remove("a")
+        #expect(try index.matches("docker") == ["b"])
+    }
+
+    @Test func legacyCacheIsSearchableDuringBackfillPause() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AssetStore(rootURL: root.appendingPathComponent("Assets"))
+        let first = try await store.importClipboardImage(samplePNG())
+        let second = try await store.importClipboardImage(samplePNG())
+        let key = SymmetricKey(size: .bits256)
+        let name = try #require(HistorySource.screenshot(first).cacheName)
+        let encrypted = try AES.GCM.seal(Data("past keyword".utf8), using: key, authenticating: Data(name.utf8))
+        try encrypted.combined?.write(to: root.appendingPathComponent(name))
+        let index = HistorySearch(directory: root, key: key) { _ in
+            Issue.record("Foreground work must block background OCR")
+            return ""
+        }
+        await index.synchronize(screenshots: [first, second], busy: { true }, notify: {})
+        for _ in 0..<100 {
+            let batch = try await index.search("past", entries: [], screenshots: [first, second])
+            if batch.remaining == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let result = try await index.search("keyword", entries: [], screenshots: [first, second])
+        #expect(result.hits.map(\.id) == [.screenshot(first.id)] && result.remaining == 1)
+        await index.stop()
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["LUMA_VISION_WORKER"] != nil))
+    func realIndexHelperReadsBothInputTypesAndExpires() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["LUMA_VISION_WORKER"])
+        let helper = VisionWorker(executable: URL(fileURLWithPath: path), idleDelay: .milliseconds(250),
+                                  timeout: .seconds(18), background: true)
+        let png = try samplePNG()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try png.write(to: url)
+        for request in [VisionWorker.Request.index(file: url, png: nil), .index(file: nil, png: png)] {
+            guard case let .text(text) = try await helper.exchange(request) else {
+                Issue.record("No index data")
+                return
+            }
+            #expect(text.contains("Docker") && OCRReading.containsHan(text))
+        }
+        try await Task.sleep(for: .milliseconds(550))
+        #expect(await !helper.running)
     }
 }

@@ -202,6 +202,43 @@ struct VisionOCRService: OCRRecognizing {
         return image
     }
 
+    // A single pass in the expendable background helper. Never fall back to decoding
+    // an unbounded full-resolution long capture when thumbnail generation fails.
+    static func indexText(file: URL?, png: Data?, progress: () throws -> Void) throws -> String {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        let source: CGImageSource?
+        if let file, file.isFileURL {
+            source = CGImageSourceCreateWithURL(file as CFURL, options)
+        } else if let png, png.count <= ClipboardHistory.maxItemBytes {
+            source = CGImageSourceCreateWithData(png as CFData, options)
+        } else { throw OCRServiceError.missingFile }
+        guard let source, let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Int, width > 0,
+              let height = info[kCGImagePropertyPixelHeight] as? Int, height > 0 else {
+            throw OCRServiceError.unreadableImage
+        }
+        let scale = min(1, sqrt(3_000_000 / (Double(width) * Double(height))))
+        let limit = max(1, Int(min(16384, Double(max(width, height)) * scale)))
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: limit,
+            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary) else { throw OCRServiceError.unreadableImage }
+        var lines = OCRLineCollector()
+        try VisionTile.scan(image, checkCancellation: progress) { tile, crop in
+            // Keep the low-cost first-capture model throughout the indexing burst. Switching
+            // revisions in this short-lived helper can repeatedly cold-compile the full model.
+            let request = makeTextRequest(startup: true)
+            try VNImageRequestHandler(cgImage: crop, options: [:]).perform([request])
+            let observations = (request.results ?? []).compactMap { observation -> OCRLine? in
+                guard let candidate = observation.topCandidates(1).first else { return nil }
+                return OCRLine(text: candidate.string, normalizedBounds: tile.globalBounds(observation.boundingBox),
+                               confidence: candidate.confidence)
+            }
+            lines.append(observations, horizontal: tile.rect.width < tile.size.width)
+        }
+        return lines.lines.map(\.text).joined(separator: " ")
+    }
+
     static func readFile(_ url: URL, startup: Bool, progress: @escaping () throws -> Void,
                          provisional: @escaping ([OCRLine]) throws -> Void) throws -> [OCRLine] {
         try performRecognition(on: loadPreparedImage(at: url), startup: startup, checkCancellation: {},

@@ -7,8 +7,9 @@ import LumaCore
 final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func main() {
         L10n.use(InterfaceLanguage.load())
-        if CommandLine.arguments.dropFirst().elementsEqual([VisionWorker.argument]) {
-            DispatchQueue.global(qos: .userInitiated).async {
+        let indexing = CommandLine.arguments.dropFirst().elementsEqual([VisionWorker.indexArgument])
+        if indexing || CommandLine.arguments.dropFirst().elementsEqual([VisionWorker.argument]) {
+            DispatchQueue.global(qos: indexing ? .utility : .userInitiated).async {
                 VisionWorker.serve()
                 exit(EXIT_SUCCESS)
             }
@@ -527,6 +528,15 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard clipboard?.monitoring != clipboardSettings.history else { return }
         clipboard?.stop()
         let controller = ClipboardController(settings: clipboardSettings, store: assetStore)
+        controller.foregroundBusy = { [weak self] in
+            guard let self else { return true }
+            switch self.coordinator.state {
+            case .idle, .ready, .failed: break
+            default: return true
+            }
+            return self.recording.busy || self.resultActions.ocrTask != nil
+                || self.resultActions.translationPreparationTask != nil || VisionOCRService.isPreparingModels
+        }
         controller.copyScreenshot = resultActions.copyImage
         controller.reuseScreenshot = { [weak self] asset, action in self?.reuseImage(asset, action) }
         controller.protectedSources = { [weak self] in self?.resultActions.redactionSources ?? [] }
@@ -539,8 +549,11 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.historyPanel.refreshIfOpen()
             self.clipboard?.screenshotsChanged()
         }
+        let replacing = clipboard != nil
         clipboard = controller
         controller.start()
+        // Launch synchronizes after the first retention sweep.
+        if replacing { controller.screenshotsChanged() }
     }
 
     @objc private func showHistorySearch() {
