@@ -98,7 +98,38 @@ struct ClipboardTests {
         #expect(try Data(contentsOf: path) == data)
     }
 
-    @Test func recordingPauseFilterAndRestore() async throws {
+    @Test func clearHistoryOnlyRemovesEntriesPresentAtConfirmation() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let board = NSPasteboard.withUniqueName()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let settings = ClipboardSettings(defaults: defaults)
+        settings.history = true
+        let model = ClipboardController(settings: settings, board: board,
+            worker: ClipboardWorker(directory: root, key: SymmetricKey(size: .bits256)),
+            search: HistorySearch(directory: root.appendingPathComponent("Search")), source: { nil })
+        settings.historyController = model
+        await model.apply(.open)
+        #expect(ClipboardFormat.write(.text("before"), to: board))
+        await model.poll()
+        let controller = try #require(settings.historyController)
+        let entry = try #require(controller.entries.first)
+        await model.apply(.favorite(entry.id))
+        let confirmed = Set(controller.entries.map(\.id))
+        #expect(ClipboardFormat.write(.text("after"), to: board))
+        await model.poll()
+        #expect(controller.entries.count == 2)
+        await controller.apply(.delete(confirmed))
+        #expect(controller.entries.map(\.content) == [.text("after")])
+        #expect(ClipboardFormat.read(board) == .text("after"))
+    }
+
+    @Test func recordingExclusionsAndRestore() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         let board = NSPasteboard.withUniqueName()
@@ -122,11 +153,6 @@ struct ClipboardTests {
         _ = ClipboardFormat.write(.text("excluded"), to: board)
         await model.poll()
         settings.excluded = []
-        model.togglePause()
-        _ = ClipboardFormat.write(.text("paused"), to: board)
-        await model.poll()
-        model.togglePause()
-        await model.poll()
         #expect(model.entries.isEmpty)
         _ = ClipboardFormat.write(.text("first"), to: board)
         await model.poll()

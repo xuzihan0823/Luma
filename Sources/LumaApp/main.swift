@@ -544,7 +544,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.copyScreenshot = resultActions.copyImage
         controller.reuseScreenshot = { [weak self] asset, action in self?.reuseImage(asset, action) }
         controller.protectedSources = { [weak self] in self?.resultActions.redactionSources ?? [] }
-        controller.onRecover = { [weak self] in self?.recoverHandoff() }
+        clipboardSettings.historyController = controller
         controller.onImage = { [weak self] data, action in
             guard let self else { return }
             let asset = try await self.assetStore.importClipboardImage(data)

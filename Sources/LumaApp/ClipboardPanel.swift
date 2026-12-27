@@ -60,7 +60,6 @@ struct ClipboardPanel: View {
     @ObservedObject var model: ClipboardController
     @ObservedObject var settings: ClipboardSettings
     @FocusState private var searching: Bool
-    @State private var clearing: Set<UUID> = []
     @State private var appeared = false
     @State private var revealedActions = 0
     @Namespace private var barGlass
@@ -108,14 +107,6 @@ struct ClipboardPanel: View {
                 }
             } catch { return }
         }
-        .alert(L10n.text("清空剪贴板历史和收藏？"),
-               isPresented: Binding(get: { !clearing.isEmpty }, set: { if !$0 { clearing = [] } }),
-               presenting: clearing) { ids in
-            Button(L10n.text("取消"), role: .cancel) {}
-            Button(L10n.text("清空历史"), role: .destructive) { Task { await model.apply(.delete(ids)) } }
-        } message: { _ in
-            Text(L10n.text("只删除 Luma 的记录，不影响系统剪贴板、原文件或截图历史。"))
-        }
     }
 
     private var searchBar: some View {
@@ -161,7 +152,6 @@ struct ClipboardPanel: View {
                 .help(L10n.text("清除搜索"))
                 .accessibilityLabel(L10n.text("清除搜索"))
             }
-            if settings.history || settings.recovery { moreMenu }
         }
         .padding(.horizontal, 20)
         .frame(maxWidth: .infinity)
@@ -268,34 +258,6 @@ struct ClipboardPanel: View {
         .help(filter.title)
         .accessibilityLabel(filter.title)
         .accessibilityAddTraits(active ? .isSelected : [])
-    }
-
-    private var moreMenu: some View {
-        Menu {
-            if settings.history {
-                Button(model.paused ? L10n.text("继续记录") : L10n.text("暂停记录"),
-                       systemImage: model.paused ? "play.fill" : "pause.fill") { model.togglePause() }
-            }
-            if settings.recovery {
-                Button(L10n.text("一键恢复剪贴板接力"), systemImage: "arrow.triangle.2.circlepath") { model.onRecover?() }
-            }
-            if settings.history {
-                Divider()
-                Button(L10n.text("清空历史"), systemImage: "trash", role: .destructive) {
-                    clearing = Set(model.entries.map(\.id))
-                }
-                .disabled(model.entries.isEmpty)
-            }
-        } label: {
-            Image(systemName: model.paused ? "pause.fill" : "ellipsis")
-                .frame(width: 18, height: 18)
-        }
-        .menuStyle(.button).menuIndicator(.hidden)
-        .modifier(SettingsGlassButtonModifier(prominent: false))
-        .buttonBorderShape(.circle)
-        .fixedSize()
-        .help(L10n.text("更多操作"))
-        .accessibilityLabel(L10n.text("更多操作"))
     }
 
     private func icon(_ symbol: String, _ label: String, perform: @escaping () -> Void) -> some View {

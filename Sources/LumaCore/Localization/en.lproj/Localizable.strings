@@ -693,10 +693,7 @@
 "收藏" = "Add to Favorites";
 "只删除 Luma 的记录，不影响系统剪贴板、原文件或截图历史。" = "This clears only Luma’s clipboard history. The system clipboard, original files and screenshot history are preserved.";
 "回车复制" = "Return to copy";
-"已暂停记录" = "History paused";
 "搜索剪贴板历史" = "Search clipboard history";
-"暂停记录" = "Pause History";
-"继续记录" = "Resume History";
 "暂无剪贴板历史" = "No Clipboard History Yet";
 "没有匹配的记录" = "No Matching Items";
 "清空剪贴板历史和收藏？" = "Clear clipboard history and favorites?";
@@ -718,4 +715,3 @@
 "搜索链接" = "Search Links";
 "搜索文件" = "Search Files";
 "按日期或截图类型搜索" = "Search by date or capture type";
-"更多操作" = "More Actions";

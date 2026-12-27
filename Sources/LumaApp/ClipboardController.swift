@@ -27,9 +27,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     private var window: SearchPaletteWindow?
     private(set) var importTask: Task<Void, Never>?
     var onImage: ((Data, HistoryReuseAction) async throws -> Void)?
-    var onRecover: (() -> Void)?
     @Published private(set) var entries: [ClipboardEntry] = []
-    @Published private(set) var paused = false
     @Published private(set) var filter: HistoryFilter?
     @Published private(set) var importing = false
     @Published private(set) var message: String? {
@@ -137,12 +135,6 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         items = []
     }
 
-    func togglePause() {
-        reading?.cancel()
-        paused.toggle()
-        lastChange = board.changeCount
-    }
-
     private func excluded(_ identifier: String) -> Bool {
         settings.excluded.contains(identifier) || [
             "com.apple.Passwords", "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop"
@@ -151,14 +143,14 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
 
     // Cover copies followed by a switch to a different app between polls.
     @objc private func didLeaveApp(_ event: Notification) {
-        guard !paused, let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+        guard let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               let id = app.bundleIdentifier, excluded(id) else { return }
         reading?.cancel()
         lastChange = board.changeCount
     }
 
     func poll() async {
-        guard settings.history, !paused, revision > 0 else { return }
+        guard settings.history, revision > 0 else { return }
         let change = board.changeCount
         guard change != lastChange else { return }
         lastChange = change

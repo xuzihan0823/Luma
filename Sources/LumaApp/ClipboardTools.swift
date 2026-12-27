@@ -8,6 +8,7 @@ final class ClipboardSettings: ObservableObject {
     private let defaults: UserDefaults
     var onChange: (() -> Void)?
     var onLimitsChanged: (() -> Void)?
+    weak var historyController: ClipboardController?
     static let durations = [1, 7, 30]
     static let counts = [50, 100, 200, 500]
 
@@ -109,8 +110,14 @@ struct ClipboardSettingsSection: View {
                             .modifier(SettingsGlassButtonModifier(prominent: false))
                     }
                 }
-                Button(L10n.text("排除应用…")) { settings.excludeApp() }
-                    .modifier(SettingsGlassButtonModifier(prominent: false))
+                HStack {
+                    Button(L10n.text("排除应用…")) { settings.excludeApp() }
+                        .modifier(SettingsGlassButtonModifier(prominent: false))
+                    Spacer()
+                    if let model = settings.historyController {
+                        ClearClipboardHistoryButton(model: model)
+                    }
+                }
             }
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
@@ -124,6 +131,27 @@ struct ClipboardSettingsSection: View {
             Toggle(L10n.text("图片文字搜索"), isOn: $settings.imageSearch)
         } footer: {
             Text(L10n.text("在本机后台识别截图和剪贴板历史中的图片文字。关闭后停止识别并释放内存索引，保留加密缓存和手动提取文字功能。"))
+        }
+    }
+}
+
+private struct ClearClipboardHistoryButton: View {
+    @ObservedObject var model: ClipboardController
+    @State private var clearing: Set<UUID> = []
+
+    var body: some View {
+        Button(L10n.text("清空历史…"), role: .destructive) {
+            clearing = Set(model.entries.map(\.id))
+        }
+        .modifier(SettingsGlassButtonModifier(prominent: false))
+        .disabled(model.entries.isEmpty)
+        .alert(L10n.text("清空剪贴板历史和收藏？"),
+               isPresented: Binding(get: { !clearing.isEmpty }, set: { if !$0 { clearing = [] } }),
+               presenting: clearing) { ids in
+            Button(L10n.text("取消"), role: .cancel) {}
+            Button(L10n.text("清空历史"), role: .destructive) { Task { await model.apply(.delete(ids)) } }
+        } message: { _ in
+            Text(L10n.text("只删除 Luma 的记录，不影响系统剪贴板、原文件或截图历史。"))
         }
     }
 }

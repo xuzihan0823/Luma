@@ -262,7 +262,6 @@ struct HistorySearchTests {
         #expect(model.items.count == 1 && model.remaining == 0)
         #expect(await reader.calls == 0)
         #expect(!FileManager.default.fileExists(atPath: cache.path))
-        model.togglePause()
         settings.imageSearch = true
         await model.indexTransition?.value
         await reader.waitForStart()
@@ -270,7 +269,7 @@ struct HistorySearchTests {
         await model.indexTransition?.value
         await reader.finish()
         await model.searchTask?.value
-        #expect(model.items.count == 1 && model.remaining == 0 && model.paused)
+        #expect(model.items.count == 1 && model.remaining == 0 && settings.history)
         #expect(!FileManager.default.fileExists(atPath: cache.path))
         try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
         let name = try #require(HistorySource.screenshot(shot).cacheName)
@@ -286,7 +285,7 @@ struct HistorySearchTests {
         settings.imageSearch = false
         await model.indexTransition?.value
         await model.searchTask?.value
-        #expect(model.items.count == 1 && model.remaining == 0 && model.paused)
+        #expect(model.items.count == 1 && model.remaining == 0 && settings.history)
         #expect(FileManager.default.fileExists(atPath: url.path))
         try await store.remove(shot.id)
         model.screenshotsChanged()
