@@ -23,7 +23,7 @@ struct SearchPaletteTests {
                     + SearchPaletteLayout.cardHeight(itemCount: 0, hasMessage: false))
     }
 
-    @Test func showUsesBorderlessSpotlightPalette() throws {
+    @Test func showUsesBorderlessSpotlightPalette() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         let board = NSPasteboard.withUniqueName()
@@ -42,21 +42,50 @@ struct SearchPaletteTests {
             source: { "test.app" }
         )
         defer { model.stop() }
+        await model.apply(.open)
+        #expect(ClipboardFormat.write(.text("needle"), to: board))
+        await model.poll()
+        #expect(model.entries.count == 1)
         model.show()
         let window = try #require(NSApp.windows.compactMap { $0 as? SearchPaletteWindow }.first)
         #expect(window.styleMask == [.borderless])
         #expect(window.canBecomeKey)
         #expect(window.isOpaque == false)
         #expect(window.frame.width == SearchPaletteLayout.width)
-        #expect(window.frame.height == SearchPaletteLayout.windowHeight(itemCount: model.items.count,
-                                                                        hasMessage: model.message != nil))
+        #expect(window.frame.height == SearchPaletteLayout.barHeight)
+        #expect(model.items.isEmpty)
         if let bounds = (window.screen ?? NSScreen.main)?.visibleFrame {
             #expect(abs(window.frame.midX - bounds.midX) <= 1)
             let topInset = min(max(bounds.height * 0.13, 72), 180)
             #expect(abs(window.frame.maxY - (bounds.maxY - topInset)) <= 1)
         }
+        let top = window.frame.maxY
+        model.query = "  \n\t"
+        #expect(window.frame.height == SearchPaletteLayout.barHeight)
+        #expect(model.searchTask == nil && model.items.isEmpty)
+        model.query = "missing"
+        await model.searchTask?.value
+        #expect(model.items.isEmpty)
+        #expect(window.frame.height == SearchPaletteLayout.windowHeight(itemCount: 0, hasMessage: false))
+        #expect(window.frame.maxY == top)
+        model.query = ""
+        #expect(window.frame.height == SearchPaletteLayout.barHeight)
+        model.query = "need"
+        await model.searchTask?.value
+        #expect(model.items.first?.excerpt == "needle")
+        #expect(window.frame.height == SearchPaletteLayout.windowHeight(itemCount: 1, hasMessage: false))
+        model.selected = model.items.first?.id
+        model.query = " "
+        #expect(model.items.isEmpty && model.selected == nil)
+        #expect(window.frame.height == SearchPaletteLayout.barHeight)
+        model.query = "needle"
+        let pending = try #require(model.searchTask)
+        model.query = ""
+        await pending.value
+        #expect(model.items.isEmpty && !model.searching)
+        #expect(window.frame.height == SearchPaletteLayout.barHeight)
+        #expect(window.frame.maxY == top)
         window.close()
-        model.stop()
     }
 
     @Test func contentReportsItsHeightForThePalette() throws {
@@ -78,7 +107,7 @@ struct SearchPaletteTests {
             source: { "test.app" }
         )
         defer { model.stop() }
-        let expected = SearchPaletteLayout.windowHeight(itemCount: model.items.count, hasMessage: model.message != nil)
+        let expected = SearchPaletteLayout.barHeight
         let panel = SearchPaletteWindow(size: CGSize(width: SearchPaletteLayout.width, height: expected),
                                         rootView: ClipboardPanel(model: model, settings: settings))
         panel.layoutIfNeeded()

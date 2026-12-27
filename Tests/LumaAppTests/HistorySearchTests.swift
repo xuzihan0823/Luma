@@ -89,7 +89,8 @@ struct HistorySearchTests {
             await model.poll()
         }
         await index.waitUntilIdle()
-        #expect(model.items.count == 4)
+        #expect(model.entries.count == 4)
+        #expect(model.items.isEmpty && model.searchTask == nil)
         #expect(await reader.reads == 1)
         model.query = "  dOCker "
         await model.searchTask?.value

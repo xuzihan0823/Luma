@@ -42,28 +42,25 @@ struct ClipboardPanel: View {
     @FocusState private var searching: Bool
     @State private var clearing: Set<UUID> = []
     @State private var appeared = false
+    @State private var revealedActions = 0
+    @Namespace private var barGlass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var items: [HistoryHit] { model.items }
 
     var body: some View {
         VStack(spacing: SearchPaletteLayout.gap) {
-            HStack(spacing: SearchPaletteLayout.actionSpacing) {
-                searchField
-                if settings.recovery {
-                    actionButton("arrow.triangle.2.circlepath", L10n.text("一键恢复剪贴板接力")) { model.onRecover?() }
-                }
-                if settings.history {
-                    actionButton(model.paused ? "play.fill" : "pause.fill",
-                                 model.paused ? L10n.text("继续记录") : L10n.text("暂停记录")) { model.togglePause() }
-                    actionButton("trash", L10n.text("清空剪贴板历史和收藏？"), disabled: model.entries.isEmpty) {
-                        clearing = Set(model.entries.map(\.id))
-                    }
-                }
+            if #available(macOS 26.0, *) {
+                GlassEffectContainer(spacing: 8) { searchBar }
+            } else {
+                searchBar
             }
-            .frame(height: SearchPaletteLayout.barHeight)
-            resultsCard
+            if model.hasQuery {
+                resultsCard
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+            }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: model.hasQuery)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .scaleEffect(reduceMotion || appeared ? 1 : 0.88)
         .opacity(appeared ? 1 : 0)
@@ -77,6 +74,19 @@ struct ClipboardPanel: View {
             }
             withAnimation(.spring(response: 0.26, dampingFraction: 0.86, blendDuration: 0)) { appeared = true }
         }
+        .task {
+            guard !reduceMotion, settings.recovery || settings.history else {
+                revealedActions = 3
+                return
+            }
+            do {
+                try await Task.sleep(for: .milliseconds(260))
+                for step in 1...3 {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) { revealedActions = step }
+                    if step < 3 { try await Task.sleep(for: .milliseconds(55)) }
+                }
+            } catch { return }
+        }
         .alert(L10n.text("清空剪贴板历史和收藏？"),
                isPresented: Binding(get: { !clearing.isEmpty }, set: { if !$0 { clearing = [] } }),
                presenting: clearing) { ids in
@@ -85,6 +95,27 @@ struct ClipboardPanel: View {
         } message: { _ in
             Text(L10n.text("只删除 Luma 的记录，不影响系统剪贴板、原文件或截图历史。"))
         }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: SearchPaletteLayout.actionSpacing) {
+            searchField
+            if settings.recovery && (reduceMotion || revealedActions >= 1) {
+                actionButton("arrow.triangle.2.circlepath", L10n.text("一键恢复剪贴板接力")) { model.onRecover?() }
+            }
+            if settings.history {
+                if reduceMotion || revealedActions >= (settings.recovery ? 2 : 1) {
+                    actionButton(model.paused ? "play.fill" : "pause.fill",
+                                 model.paused ? L10n.text("继续记录") : L10n.text("暂停记录")) { model.togglePause() }
+                }
+                if reduceMotion || revealedActions >= (settings.recovery ? 3 : 2) {
+                    actionButton("trash", L10n.text("清空剪贴板历史和收藏？"), disabled: model.entries.isEmpty) {
+                        clearing = Set(model.entries.map(\.id))
+                    }
+                }
+            }
+        }
+        .frame(height: SearchPaletteLayout.barHeight)
     }
 
     private var searchField: some View {
@@ -99,9 +130,15 @@ struct ClipboardPanel: View {
                 .focused($searching).textFieldStyle(.plain)
                 .font(.system(size: 19))
                 .foregroundStyle(Color(nsColor: .labelColor))
+            if !model.hasQuery, let message = model.message {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .help(message).accessibilityLabel(message)
+            }
             if !model.query.isEmpty {
                 Button {
                     model.query = ""
+                    searching = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 16))
@@ -116,7 +153,7 @@ struct ClipboardPanel: View {
         .padding(.horizontal, 20)
         .frame(maxWidth: .infinity)
         .frame(height: SearchPaletteLayout.barHeight)
-        .modifier(SpotlightGlassSurface(shape: Capsule()))
+        .modifier(SpotlightGlassSurface(shape: Capsule(), id: "search", namespace: barGlass))
     }
 
     private var resultsCard: some View {
@@ -166,10 +203,10 @@ struct ClipboardPanel: View {
                 ProgressView().controlSize(.small)
                 Text(L10n.text("正在搜索…"))
             } else {
-                Image(systemName: model.hasQuery ? "magnifyingglass" : "text.viewfinder")
+                Image(systemName: "magnifyingglass")
                     .font(.system(size: 24))
                     .foregroundStyle(.secondary)
-                Text(emptyTitle).font(.callout).foregroundStyle(.secondary)
+                Text(L10n.text("没有匹配的记录")).font(.callout).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -181,15 +218,12 @@ struct ClipboardPanel: View {
             if model.searching {
                 ProgressView().controlSize(.small)
                 Text(L10n.text("正在搜索…"))
-            } else if model.hasQuery && model.remaining > 0 {
+            } else if model.remaining > 0 {
                 Text(L10n.text("待识别 \(model.remaining) 张"))
             } else if model.incomplete {
                 Text(L10n.text("部分图片识别失败")).foregroundStyle(.orange)
-            } else if model.hasQuery {
+            } else {
                 Text(L10n.text("\(items.count) 条结果"))
-            } else if settings.history {
-                Text(model.paused ? L10n.text("已暂停记录") : "\(items.count) / \(settings.limit)")
-                    .foregroundStyle(model.paused ? Color.orange : Color(nsColor: .secondaryLabelColor))
             }
             Spacer(minLength: 8)
             Text(L10n.text("回车复制"))
@@ -209,9 +243,10 @@ struct ClipboardPanel: View {
                 .foregroundStyle(Color(nsColor: .labelColor))
                 .frame(width: SearchPaletteLayout.actionSize, height: SearchPaletteLayout.actionSize)
                 .contentShape(Circle())
-                .modifier(SpotlightGlassSurface(shape: Circle(), interactive: true))
+                .modifier(SpotlightGlassSurface(shape: Circle(), interactive: true, id: symbol, namespace: barGlass))
         }
         .buttonStyle(.plain)
+        .transition(.scale(scale: 0.2, anchor: .leading).combined(with: .opacity))
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1)
         .help(label)
@@ -227,12 +262,6 @@ struct ClipboardPanel: View {
     private var searchPrompt: String {
         if !settings.imageSearch { return L10n.text("搜索剪贴板历史") }
         return settings.history ? L10n.text("搜索剪贴板和截图中的文字") : L10n.text("搜索截图文字")
-    }
-
-    private var emptyTitle: String {
-        if model.searching { return L10n.text("正在搜索…") }
-        if model.hasQuery { return L10n.text("没有匹配的记录") }
-        return settings.history ? L10n.text("暂无剪贴板历史") : L10n.text("搜索截图文字")
     }
 
     private func row(_ hit: HistoryHit, selected: Bool) -> some View {
@@ -257,11 +286,9 @@ struct ClipboardPanel: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(highlighted(hit.excerpt)).lineLimit(2).multilineTextAlignment(.leading)
                         HStack(spacing: 6) {
-                            if model.hasQuery {
-                                switch hit.source {
-                                case .clipboard: Text(L10n.text("剪贴板"))
-                                case .screenshot(let asset): Text(asset.previewTitle)
-                                }
+                            switch hit.source {
+                            case .clipboard: Text(L10n.text("剪贴板"))
+                            case .screenshot(let asset): Text(asset.previewTitle)
                             }
                             Text(hit.source.date, format: .dateTime.month().day().hour().minute())
                         }.font(.caption2).foregroundStyle(.secondary)
@@ -319,11 +346,18 @@ struct ClipboardPanel: View {
 private struct SpotlightGlassSurface<S: InsettableShape>: ViewModifier {
     let shape: S
     var interactive = false
+    var id: String?
+    var namespace: Namespace.ID?
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
-            content.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+            let glass = content.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+            if let id, let namespace {
+                glass.glassEffectID(id, in: namespace)
+            } else {
+                glass
+            }
         } else {
             content
                 .background(shape.fill(.ultraThinMaterial))

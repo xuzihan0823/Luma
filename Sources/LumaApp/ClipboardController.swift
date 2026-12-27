@@ -35,7 +35,12 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         didSet { if message != oldValue { resizeWindowForContent() } }
     }
     @Published var query = "" {
-        didSet { if query != oldValue { updateSearch() } }
+        didSet {
+            guard query != oldValue else { return }
+            updateSearch()
+            // A no-match search and an empty field both have zero rows.
+            resizeWindowForContent()
+        }
     }
     @Published var selected: HistorySource.ID?
     @Published private(set) var items: [HistoryHit] = [] {
@@ -46,6 +51,11 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var incomplete = false
 
     var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var paletteHeight: CGFloat {
+        guard hasQuery else { return SearchPaletteLayout.barHeight }
+        return SearchPaletteLayout.windowHeight(itemCount: items.count, hasMessage: message != nil)
+    }
 
     init(settings: ClipboardSettings, board: NSPasteboard = .general, worker: ClipboardWorker = ClipboardWorker(),
          store: AssetStore? = nil, search: @escaping @autoclosure () -> HistorySearch = HistorySearch(),
@@ -164,7 +174,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
             let previous = entries
             entries = result.entries
             message = nil
-            if previous != entries { updateSearch() }
+            if hasQuery && previous != entries { updateSearch() }
             func imageIDs(_ items: [ClipboardEntry]) -> Set<UUID> {
                 Set(items.compactMap { if case .png = $0.content { $0.id } else { nil } })
             }
@@ -207,13 +217,13 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
             remaining = 0
         }
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let clips = settings.history ? entries : []
         searching = !term.isEmpty
         guard searching else {
-            items = clips.map(HistoryHit.recent)
+            if !items.isEmpty { items = [] }
             searchTask = nil
             return
         }
+        let clips = settings.history ? entries : []
         if !refresh { items = [] }
         searchTask = Task(priority: .utility) { [weak self, search, store, protectedSources, imageSearchEnabled] in
             defer { if !Task.isCancelled { self?.searching = false } }
@@ -248,8 +258,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         target = NSWorkspace.shared.frontmostApplication
         query = ""
         selected = nil
-        let size = CGSize(width: SearchPaletteLayout.width,
-                          height: SearchPaletteLayout.windowHeight(itemCount: items.count, hasMessage: message != nil))
+        let size = CGSize(width: SearchPaletteLayout.width, height: paletteHeight)
         let panel = SearchPaletteWindow(size: size, rootView: ClipboardPanel(model: self, settings: settings))
         panel.delegate = self
         panel.handleKeyEvent = { [weak self] event in self?.handle(event) ?? false }
@@ -272,20 +281,13 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
 
     private func resizeWindowForContent() {
         guard let window, window.attachedSheet == nil else { return }
-        let height = SearchPaletteLayout.windowHeight(itemCount: items.count, hasMessage: message != nil)
+        let height = paletteHeight
         guard abs(window.frame.height - height) > 0.5 else { return }
         var frame = window.frame
         frame.origin.y = frame.maxY - height
         frame.size.height = height
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || searching {
-            window.setFrame(frame, display: true)
-        } else {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.16
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                window.animator().setFrame(frame, display: true)
-            }
-        }
+        // Keep the hit area in sync even when clearing and immediately typing again.
+        window.setFrame(frame, display: true)
     }
 
     func windowDidResignKey(_ notification: Notification) {

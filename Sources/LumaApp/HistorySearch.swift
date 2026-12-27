@@ -42,10 +42,6 @@ struct HistoryHit: Identifiable, Sendable {
     let excerpt: String
     var id: HistorySource.ID { source.id }
 
-    static func recent(_ entry: ClipboardEntry) -> Self {
-        Self(source: .clipboard(entry), excerpt: String(entry.label.prefix(220)))
-    }
-
     static func match(_ source: HistorySource, text: String, query: String) -> Self? {
         guard !query.isEmpty, let range = text.range(of: query, options: [.caseInsensitive, .widthInsensitive],
                                                     locale: .current) else { return nil }
