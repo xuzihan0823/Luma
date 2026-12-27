@@ -1,3 +1,4 @@
+import LumaCore
 import AppKit
 import Carbon.HIToolbox
 
@@ -57,7 +58,7 @@ struct HotKeyOption: Hashable, Codable, Sendable {
 
     @MainActor var displayName: String {
         let symbols = Self.modifierKeys.compactMap { Int(modifiers) & $0.1 != 0 ? $0.2 : nil }
-        let name = layoutName ?? Self.keyNames[keyCode] ?? "?"
+        let name = layoutName ?? Self.keyNames[keyCode].map { L10n.text($0) } ?? "?"
         return (symbols + [name]).joined(separator: " ")
     }
 
@@ -82,7 +83,7 @@ struct HotKeyOption: Hashable, Codable, Sendable {
     }
 
     // Carbon registers physical key positions. Keep names independent of Shift/Option output.
-    private static let keyNames: [UInt32: String] = [
+    private static let keyNames: [UInt32: String.LocalizationValue] = [
         0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X", 8: "C", 9: "V",
         10: "§", 11: "B", 12: "Q", 13: "W", 14: "E", 15: "R", 16: "Y", 17: "T",
         18: "1", 19: "2", 20: "3", 21: "4", 22: "6", 23: "5", 24: "=", 25: "9", 26: "7",

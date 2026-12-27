@@ -236,7 +236,7 @@ final class SelectionOverlayView: NSView {
     private(set) var guideHint: NSView?
 
     func showGuideHint() {
-        let label = NSTextField(labelWithString: "2 / 4     单击截取窗口，拖动自由框选     Esc 取消")
+        let label = NSTextField(labelWithString: L10n.text("2 / 4     单击截取窗口，拖动自由框选     Esc 取消"))
         label.font = .systemFont(ofSize: 14, weight: .medium)
         label.sizeToFit()
         let size = CGSize(width: label.frame.width + 44, height: label.frame.height + 24)

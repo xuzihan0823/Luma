@@ -34,7 +34,7 @@ final class WindowSelectionOverlayController {
         frozenImages: [CGDirectDisplayID: CGImage] = [:]
     ) async throws -> UInt32 {
         guard candidates.isEmpty == false else {
-            throw CaptureError.unavailable("没有找到可选窗口。")
+            throw CaptureError.unavailable(L10n.text("没有找到可选窗口。"))
         }
         let controller = WindowSelectionOverlayController()
         return try await controller.present(candidates: candidates, frozenImages: frozenImages)
@@ -66,7 +66,7 @@ final class WindowSelectionOverlayController {
         frozenImages: [CGDirectDisplayID: CGImage]
     ) async throws -> UInt32 {
         let screens = NSScreen.screens
-        guard let primary = screens.first else { throw CaptureError.unavailable("没有找到可用显示器。") }
+        guard let primary = screens.first else { throw CaptureError.unavailable(L10n.text("没有找到可用显示器。")) }
 
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<UInt32, Error>) in
             self.continuation = continuation

@@ -44,7 +44,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         let panel = makePanelIfNeeded()
         isRecognizing = true
         resetLayouts()
-        statusMessage = "正在识别文字…"
+        statusMessage = L10n.text("正在识别文字…")
 
         ocrProgressIndicator?.startAnimation(nil)
         originalStatusLabel?.stringValue = statusMessage
@@ -70,7 +70,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         originalDraft = output.original
         smartDraft = output.smart
         originalText = smartDraft
-        statusMessage = "可直接编辑"
+        statusMessage = L10n.text("可直接编辑")
 
         ocrProgressIndicator?.stopAnimation(nil)
         originalStatusLabel?.stringValue = statusMessage
@@ -196,7 +196,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
             backing: .buffered,
             defer: false
         )
-        panel.title = "提取文字"
+        panel.title = L10n.text("提取文字")
         panel.delegate = self
         panel.minSize = CGSize(width: 400, height: 280)
 
@@ -225,16 +225,16 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         statusLabel.maximumNumberOfLines = 2
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let picker = NSSegmentedControl(labels: ["原始排版", "智能排版"], trackingMode: .selectOne,
+        let picker = NSSegmentedControl(labels: [L10n.text("原始排版"), L10n.text("智能排版")], trackingMode: .selectOne,
                                         target: self, action: #selector(switchLayout(_:)))
         picker.selectedSegment = 1
         picker.isHidden = true
-        picker.setAccessibilityLabel("文字排版")
-        picker.setToolTip("按识别框保留原文和行分隔", forSegment: 0)
-        picker.setToolTip("自动处理段落、表格、代码和疑似识别错误", forSegment: 1)
+        picker.setAccessibilityLabel(L10n.text("文字排版"))
+        picker.setToolTip(L10n.text("按识别框保留原文和行分隔"), forSegment: 0)
+        picker.setToolTip(L10n.text("自动处理段落、表格、代码和疑似识别错误"), forSegment: 1)
         layoutPicker = picker
 
-        layoutItem.label = "文字排版"
+        layoutItem.label = L10n.text("文字排版")
         layoutItem.view = picker
         layoutItem.autovalidates = false
 
@@ -255,7 +255,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         editor.contentViewMargins = NSSize(width: 4, height: 5)
         editor.contentView = textScroll
 
-        let copyButton = NSButton(title: "复制全文", target: self, action: #selector(copyOriginal))
+        let copyButton = NSButton(title: L10n.text("复制全文"), target: self, action: #selector(copyOriginal))
         copyButton.controlSize = .large
         copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
         copyButton.imagePosition = .imageLeading
@@ -269,7 +269,7 @@ final class OCRResultPanelController: NSObject, NSWindowDelegate, NSTextViewDele
         }
         copyButton.keyEquivalent = "\r"
         copyButton.keyEquivalentModifierMask = [.command]
-        copyButton.toolTip = "复制全文 (⌘↩)"
+        copyButton.toolTip = L10n.text("复制全文 (⌘↩)")
 
         guide.attach(.actions, to: copyButton)
 
@@ -347,7 +347,7 @@ extension OCRResultPanelController: NSToolbarDelegate {
         if identifier == layoutItem.itemIdentifier { return layoutItem }
         guard identifier == Self.helpID else { return nil }
         let help = NSToolbarItem(itemIdentifier: identifier)
-        help.label = "重看使用引导"
+        help.label = L10n.text("重看使用引导")
         help.toolTip = help.label
         help.image = NSImage(systemSymbolName: "questionmark", accessibilityDescription: help.label)
         help.target = guide

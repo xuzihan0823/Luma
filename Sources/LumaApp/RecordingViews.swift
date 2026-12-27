@@ -1,3 +1,4 @@
+import LumaCore
 import SwiftUI
 
 struct RecordingSetup: View {
@@ -6,12 +7,12 @@ struct RecordingSetup: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Text("屏幕录制").font(.headline)
+            Text(L10n.text("屏幕录制")).font(.headline)
             HStack(spacing: 8) {
                 ForEach(RecordingMode.allCases, id: \.self) { mode in
                     Button { model.mode = mode } label: {
                         HStack(spacing: 6) {
-                            Label(mode.rawValue, systemImage: mode.icon)
+                            Label(mode.title, systemImage: mode.icon)
                             if model.mode == mode { Image(systemName: "checkmark").font(.caption.bold()) }
                         }
                         .frame(maxWidth: .infinity, minHeight: 25)
@@ -23,11 +24,11 @@ struct RecordingSetup: View {
             .controlSize(.large)
             Group {
                 if model.mode != .window {
-                    choice("显示器", $model.displayID, NSScreen.screens.map(\.recordingID)) { id in
-                        NSScreen.screens.first { $0.recordingID == id }?.localizedName ?? "已断开"
+                    choice(L10n.text("显示器"), $model.displayID, NSScreen.screens.map(\.recordingID)) { id in
+                        NSScreen.screens.first { $0.recordingID == id }?.localizedName ?? L10n.text("已断开")
                     }
                 } else {
-                    Label("点击要录制的窗口，按 Esc 取消选择", systemImage: "cursorarrow.click")
+                    Label(L10n.text("点击要录制的窗口，按 Esc 取消选择"), systemImage: "cursorarrow.click")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -36,12 +37,12 @@ struct RecordingSetup: View {
             Spacer(minLength: 0)
             HStack {
                 Button { model.openSettings() } label: {
-                    Label("录制设置…", systemImage: "gearshape")
+                    Label(L10n.text("录制设置…"), systemImage: "gearshape")
                 }
                 .modifier(SettingsGlassButtonModifier(prominent: false))
-                .help("在设置中调整帧率、画质、声音、麦克风、倒计时、鼠标和保存位置")
+                .help(L10n.text("在设置中调整帧率、画质、声音、麦克风、倒计时、鼠标和保存位置"))
                 Spacer()
-                Button("取消") { model.dismissSetup() }
+                Button(L10n.text("取消")) { model.dismissSetup() }
                     .keyboardShortcut(.cancelAction)
                     .modifier(SettingsGlassButtonModifier(prominent: false))
                 Button { model.begin() } label: {
@@ -62,9 +63,9 @@ struct RecordingSetup: View {
 
     private var startLabel: String {
         switch model.mode {
-        case .display: "开始录制"
-        case .region: "框选并录制"
-        case .window: "选窗并录制"
+        case .display: L10n.text("开始录制")
+        case .region: L10n.text("框选并录制")
+        case .window: L10n.text("选窗并录制")
         }
     }
 
@@ -105,9 +106,9 @@ struct RecordingControls: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(status).font(.headline.monospacedDigit())
                 if let warning = model.diskWarning {
-                    Text("磁盘空间不足")
+                    Text(L10n.text("磁盘空间不足"))
                         .font(.caption.bold()).foregroundStyle(.orange)
-                        .help(warning + "，请尽快停止并保存录屏。")
+                        .help(warning + L10n.text("，请尽快停止并保存录屏。"))
                         .accessibilityLabel(warning)
                 }
                 if let warning = model.audioWarning {
@@ -117,7 +118,7 @@ struct RecordingControls: View {
                     }
                     .font(.caption.bold())
                     .accessibilityElement(children: .combine)
-                    .help("录制继续进行，缺失的声音将以静音填补。请检查音频设备。")
+                    .help(L10n.text("录制继续进行，缺失的声音将以静音填补。请检查音频设备。"))
                 }
             }
             .lineLimit(1)
@@ -128,14 +129,14 @@ struct RecordingControls: View {
             }
             if model.canToggle {
                 let paused = model.phase == .paused
-                action(paused ? "继续" : "暂停", icon: paused ? "play.fill" : "pause.fill", model.togglePause)
+                action(paused ? L10n.text("继续") : L10n.text("暂停"), icon: paused ? "play.fill" : "pause.fill", model.togglePause)
             }
             if model.canStop {
                 let cancel = model.phase == .countdown
-                action(cancel ? "取消" : "停止并保存", icon: cancel ? "xmark" : "stop.fill", model.stop)
+                action(cancel ? L10n.text("取消") : L10n.text("停止并保存"), icon: cancel ? "xmark" : "stop.fill", model.stop)
             }
             if model.canToggle {
-                action("隐藏控制条，可在菜单栏恢复", icon: "minus", model.hideHUD)
+                action(L10n.text("隐藏控制条，可在菜单栏恢复"), icon: "minus", model.hideHUD)
             }
         }
         .buttonBorderShape(.circle)
@@ -151,10 +152,10 @@ struct RecordingControls: View {
 
     private var status: String {
         switch model.phase {
-        case .countdown: "\(model.seconds) 秒后开始"
-        case .starting: "正在启动…"
-        case .pausing: "正在暂停…"
-        case .saving: "正在保存…"
+        case .countdown: L10n.text("\(model.seconds) 秒后开始")
+        case .starting: L10n.text("正在启动…")
+        case .pausing: L10n.text("正在暂停…")
+        case .saving: L10n.text("正在保存…")
         default: String(format: "%02d:%02d:%02d", model.seconds / 3600, model.seconds / 60 % 60, model.seconds % 60)
         }
     }
@@ -173,9 +174,9 @@ struct RecordingMicrophoneMeter: View {
                 .frame(width: 58)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("麦克风输入电平")
+        .accessibilityLabel(L10n.text("麦克风输入电平"))
         .accessibilityValue(Text(fraction, format: .percent.precision(.fractionLength(0))))
-        .help("麦克风输入电平")
+        .help(L10n.text("麦克风输入电平"))
     }
 }
 
@@ -186,16 +187,16 @@ struct RecordingMicrophonePicker: View {
     var body: some View {
         let selected = devices.first { $0.id == selection }
         let missing = selection != nil && selected == nil
-        let title = selected?.name ?? (missing ? "已断开，请重新选择" : "系统默认")
-        LabeledContent("麦克风") {
+        let title = selected?.name ?? (missing ? L10n.text("已断开，请重新选择") : L10n.text("系统默认"))
+        LabeledContent(L10n.text("麦克风")) {
             Menu {
-                Picker("麦克风", selection: $selection) {
-                    Text("系统默认").tag(String?.none)
+                Picker(L10n.text("麦克风"), selection: $selection) {
+                    Text(L10n.text("系统默认")).tag(String?.none)
                     ForEach(devices) { device in
                         Text(device.name).tag(Optional(device.id))
                     }
                     if missing {
-                        Text("已断开").tag(selection).disabled(true)
+                        Text(L10n.text("已断开")).tag(selection).disabled(true)
                     }
                 }
                 .pickerStyle(.inline)
@@ -213,7 +214,7 @@ struct RecordingMicrophonePicker: View {
             .modifier(SettingsGlassButtonModifier(prominent: false))
             .buttonBorderShape(.capsule)
             .frame(maxWidth: 300, alignment: .trailing)
-            .accessibilityLabel("麦克风")
+            .accessibilityLabel(L10n.text("麦克风"))
             .accessibilityValue(title)
             .help(title)
         }

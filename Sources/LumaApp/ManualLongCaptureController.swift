@@ -160,13 +160,13 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
             case .noMatch:
                 consecutiveMismatches += 1
                 if consecutiveMismatches == 2 {
-                    setStatus(.warning, "画面重复或滚动过快，请回滚到上一位置")
+                    setStatus(.warning, L10n.text("画面重复或滚动过快，请回滚到上一位置"))
                 }
 
             case .limitReached:
                 let limit = previous.maxLength
-                let reason = limit < LongCaptureLimits.maxOutputHeight ? "内存安全上限" : "长度上限"
-                setStatus(.warning, "下一帧将超出\(reason)（\(limit) px），可保存或复制当前结果", paused: true)
+                let reason = limit < LongCaptureLimits.maxOutputHeight ? L10n.text("内存安全上限") : L10n.text("长度上限")
+                setStatus(.warning, L10n.text("下一帧将超出\(reason)（\(limit) px），可保存或复制当前结果"), paused: true)
 
             case .moved:
                 viewModel.guide.dismiss()
@@ -183,7 +183,7 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
             return
         } catch {
             guard !Task.isCancelled, continuation != nil else { return }
-            setStatus(.warning, "采帧异常：\(error.localizedDescription)")
+            setStatus(.warning, L10n.text("采帧异常：\(error.localizedDescription)"))
         }
     }
 
@@ -217,7 +217,7 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
             startPollingLoop()
         } else {
             activeTask?.cancel()
-            setStatus(.paused, "已暂停拼接", paused: true)
+            setStatus(.paused, L10n.text("已暂停拼接"), paused: true)
         }
     }
 
@@ -226,7 +226,7 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
         let keepPaused = toggleAxis && viewModel.isPaused
         activeTask?.cancel()
         isResetting = true
-        setStatus(.paused, "正在重新采集…", paused: true)
+        setStatus(.paused, L10n.text("正在重新采集…"), paused: true)
         activeTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled else { return }
             do {
@@ -239,14 +239,14 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
                 guard !Task.isCancelled else { return }
                 self.isResetting = false
                 if keepPaused {
-                    self.setStatus(.paused, "已暂停拼接", paused: true)
+                    self.setStatus(.paused, L10n.text("已暂停拼接"), paused: true)
                 } else {
                     self.startPollingLoop()
                 }
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isResetting = false
-                self.setStatus(.warning, "重置失败，已保留原截图。\(error.localizedDescription)", paused: true)
+                self.setStatus(.warning, L10n.text("重置失败，已保留原截图。\(error.localizedDescription)"), paused: true)
             }
         }
     }
@@ -255,7 +255,7 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
         guard !isCompleting, !isResetting, continuation != nil, let canvas else { return }
         isCompleting = true
         activeTask?.cancel()
-        setStatus(.paused, "正在生成长截图…", paused: true)
+        setStatus(.paused, L10n.text("正在生成长截图…"), paused: true)
         activeTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled else { return }
             do {
@@ -267,7 +267,7 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
             } catch {
                 guard !Task.isCancelled, self.continuation != nil else { return }
                 self.isCompleting = false
-                self.setStatus(.warning, "生成失败，可重试或重置。\(error.localizedDescription)", paused: true)
+                self.setStatus(.warning, L10n.text("生成失败，可重试或重置。\(error.localizedDescription)"), paused: true)
             }
         }
     }
@@ -630,14 +630,14 @@ private struct LongCaptureSidePreviewView: View {
             } label: {
                 HStack(spacing: 3) {
                     Image(systemName: viewModel.horizontal ? "arrow.left.and.right" : "arrow.up.and.down")
-                    if !viewModel.compactButtons { Text("长截图") }
+                    if !viewModel.compactButtons { Text(L10n.text("长截图")) }
                 }
                 .font(.system(size: 12, weight: .medium))
             }
             .buttonStyle(.plain)
             .disabled(viewModel.lengthMultiplier > 1)
-            .accessibilityLabel(viewModel.horizontal ? "横向长截图" : "纵向长截图")
-            .help(viewModel.lengthMultiplier > 1 ? "重置后可切换拼接方向" : "切换横向或纵向拼接")
+            .accessibilityLabel(viewModel.horizontal ? L10n.text("横向长截图") : L10n.text("纵向长截图"))
+            .help(viewModel.lengthMultiplier > 1 ? L10n.text("重置后可切换拼接方向") : L10n.text("切换横向或纵向拼接"))
 
             Text("·")
                 .font(.system(size: 12))
@@ -681,7 +681,7 @@ private struct LongCaptureSidePreviewView: View {
             .buttonStyle(.plain)
             .onHover { pauseHovered = $0 }
             .animation(.easeOut(duration: 0.12), value: pauseHovered)
-            .help(viewModel.isPaused ? "继续拼接" : "暂停拼接")
+            .help(viewModel.isPaused ? L10n.text("继续拼接") : L10n.text("暂停拼接"))
 
             Button {
                 viewModel.onReset?()
@@ -698,7 +698,7 @@ private struct LongCaptureSidePreviewView: View {
             .buttonStyle(.plain)
             .onHover { resetHovered = $0 }
             .animation(.easeOut(duration: 0.12), value: resetHovered)
-            .help("重置为当前画面")
+            .help(L10n.text("重置为当前画面"))
 
             Button {
                 viewModel.onCancel?()
@@ -714,7 +714,7 @@ private struct LongCaptureSidePreviewView: View {
             .buttonStyle(.plain)
             .onHover { closeHovered = $0 }
             .animation(.easeOut(duration: 0.12), value: closeHovered)
-            .help("取消 (Esc)")
+            .help(L10n.text("取消 (Esc)"))
         }
         .padding(.horizontal, 4)
         .frame(height: 24)
@@ -784,7 +784,7 @@ private struct LongCaptureSidePreviewView: View {
                     .padding(.bottom, 8)
                     .allowsHitTesting(false)
             } else if viewModel.lengthMultiplier <= 1.02 {
-                Text(viewModel.horizontal ? "在蓝框内左右滚动即可拼接" : "在蓝框内上下滚动即可拼接")
+                Text(viewModel.horizontal ? L10n.text("在蓝框内左右滚动即可拼接") : L10n.text("在蓝框内上下滚动即可拼接"))
                     .font(.system(size: 11, weight: .regular))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 10)
@@ -811,40 +811,40 @@ private struct LongCaptureSidePreviewView: View {
         HStack(spacing: 4) {
             LongCaptureSVGActionButton(
                 icon: .pin,
-                title: viewModel.compactButtons ? nil : "贴图",
-                tooltip: "贴图 (⌘P)"
+                title: viewModel.compactButtons ? nil : L10n.text("贴图"),
+                tooltip: L10n.text("贴图 (⌘P)")
             ) {
                 viewModel.onAction?(.pin)
             }
 
             LongCaptureSVGActionButton(
                 icon: .copy,
-                title: viewModel.compactButtons ? nil : "复制",
-                tooltip: "复制 (⌘C)"
+                title: viewModel.compactButtons ? nil : L10n.text("复制"),
+                tooltip: L10n.text("复制 (⌘C)")
             ) {
                 viewModel.onAction?(.copy)
             }
 
             LongCaptureSVGActionButton(
                 icon: .save,
-                title: viewModel.compactButtons ? nil : "保存",
-                tooltip: "保存 (⌘S)"
+                title: viewModel.compactButtons ? nil : L10n.text("保存"),
+                tooltip: L10n.text("保存 (⌘S)")
             ) {
                 viewModel.onAction?(.save)
             }
 
             LongCaptureSVGActionButton(
                 icon: .ocr,
-                title: viewModel.compactButtons ? nil : "提取文字",
-                tooltip: "提取文字 (⌘O)"
+                title: viewModel.compactButtons ? nil : L10n.text("提取文字"),
+                tooltip: L10n.text("提取文字 (⌘O)")
             ) {
                 viewModel.onAction?(.ocr)
             }
 
             LongCaptureSVGActionButton(
                 icon: .translate,
-                title: viewModel.compactButtons ? nil : "翻译",
-                tooltip: "翻译 (⌘T)"
+                title: viewModel.compactButtons ? nil : L10n.text("翻译"),
+                tooltip: L10n.text("翻译 (⌘T)")
             ) {
                 viewModel.onAction?(.translate)
             }
@@ -878,6 +878,7 @@ private struct LongCaptureSVGActionButton: View {
                     Text(title)
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(Color.primary.opacity(isHovered ? 1.0 : 0.82))
+                        .fixedSize(horizontal: true, vertical: false)
                         .lineLimit(1)
                 }
             }

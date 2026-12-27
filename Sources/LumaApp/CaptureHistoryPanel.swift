@@ -12,10 +12,10 @@ enum HistoryReuseAction: CaseIterable {
 
     var title: String {
         switch self {
-        case .ocr: "提取文字"
-        case .translate: "翻译"
-        case .pin: "贴图"
-        case .blur: "打码"
+        case .ocr: L10n.text("提取文字")
+        case .translate: L10n.text("翻译")
+        case .pin: L10n.text("贴图")
+        case .blur: L10n.text("打码")
         }
     }
 
@@ -60,7 +60,7 @@ final class CaptureHistoryPanelController: NSObject, NSWindowDelegate {
     func show() {
         if window == nil {
             let window = GlassPanelWindow(
-                title: "截图历史", initialSize: CGSize(width: 860, height: 560), resizable: true,
+                title: L10n.text("截图历史"), initialSize: CGSize(width: 860, height: 560), resizable: true,
                 rootView: CaptureHistoryView(model: model, store: store)
             )
             window.delegate = self
@@ -203,29 +203,26 @@ final class CaptureHistoryModel: ObservableObject {
             guard current == session, !Task.isCancelled else { return }
             let skipped = ids.subtracting(removed).count
             if skipped > 0 {
-                notice = "已跳过 \(skipped) 条正在使用或已失效的记录。请先关闭相关窗口，再重试。"
+                notice = L10n.text("已跳过 \(skipped) 条正在使用或已失效的记录。请先关闭相关窗口，再重试。")
             }
         } catch {
             guard current == session, !Task.isCancelled else { return }
-            notice = "删除失败。\(error.localizedDescription)"
+            notice = L10n.text("删除失败。\(error.localizedDescription)")
         }
     }
 
     private static func confirmDeletion(count: Int, all: Bool) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = all ? "清空全部 \(count) 条截图历史？" : "删除所选的 \(count) 条截图历史？"
-        alert.informativeText = """
-        将永久删除这些记录及其历史图片，可能包括打码前原图和旧版截图。此操作无法撤销。
-        正在其他窗口使用的截图会跳过。另存的副本不受影响。
-        """
-        alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: all ? "清空历史" : "删除").hasDestructiveAction = true
+        alert.messageText = all ? L10n.text("清空全部 \(count) 条截图历史？") : L10n.text("删除所选的 \(count) 条截图历史？")
+        alert.informativeText = L10n.text("将永久删除这些记录及其历史图片，可能包括打码前原图和旧版截图。此操作无法撤销。\n正在其他窗口使用的截图会跳过。另存的副本不受影响。")
+        alert.addButton(withTitle: L10n.text("取消"))
+        alert.addButton(withTitle: all ? L10n.text("清空历史") : L10n.text("删除")).hasDestructiveAction = true
         return alert.runModal() == .alertSecondButtonReturn
     }
 
-    func copySelection() async { await perform(copy, success: "已复制") }
-    func saveSelection() async { await perform(save, success: "已保存") }
+    func copySelection() async { await perform(copy, success: L10n.text("已复制")) }
+    func saveSelection() async { await perform(save, success: L10n.text("已保存")) }
 
     private func perform(_ action: @escaping HistoryAction, success: String) async {
         guard !isDeleting, !isExporting, !Task.isCancelled, let asset = selectedAsset else { return }
@@ -255,12 +252,12 @@ private struct CaptureHistoryView: View {
     var body: some View {
         Group {
             if model.isLoading {
-                ProgressView("正在读取截图…")
+                ProgressView(L10n.text("正在读取截图…"))
             } else if model.assets.isEmpty {
                 ContentUnavailableView {
-                    Label("暂无截图", systemImage: "photo.on.rectangle.angled")
+                    Label(L10n.text("暂无截图"), systemImage: "photo.on.rectangle.angled")
                 } description: {
-                    Text(model.hasOnlyMissingAssets ? "历史图片已丢失或无法读取。" : "新截图会显示在这里。")
+                    Text(model.hasOnlyMissingAssets ? L10n.text("历史图片已丢失或无法读取。") : L10n.text("新截图会显示在这里。"))
                 } actions: {
                     if model.hasOnlyMissingAssets { clearButton }
                 }
@@ -277,12 +274,12 @@ private struct CaptureHistoryView: View {
                         let count = model.selectedIDs.count
                         ContentUnavailableView {
                             if count > 1 {
-                                Label("已选择 \(count) 张截图", systemImage: "photo.stack")
+                                Label(L10n.text("已选择 \(count) 张截图"), systemImage: "photo.stack")
                             } else {
-                                Label("选择一张截图", systemImage: "photo")
+                                Label(L10n.text("选择一张截图"), systemImage: "photo")
                             }
                         } description: {
-                            Text("按住 ⌘ 点按可增减选择，按住 ⇧ 点按可连续选择。")
+                            Text(L10n.text("按住 ⌘ 点按可增减选择，按住 ⇧ 点按可连续选择。"))
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -292,17 +289,17 @@ private struct CaptureHistoryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(.container, edges: .top)
         .disabled(model.isDeleting)
-        .alert("截图历史", isPresented: Binding(
+        .alert(L10n.text("截图历史"), isPresented: Binding(
             get: { model.notice != nil }, set: { if !$0 { model.notice = nil } }
         )) {
-            Button("好", role: .cancel) {}
+            Button(L10n.text("好"), role: .cancel) {}
         } message: {
             Text(model.notice ?? "")
         }
     }
 
     private var clearButton: some View {
-        Button("清空历史…") { Task { await model.delete(all: true, from: store) } }
+        Button(L10n.text("清空历史…")) { Task { await model.delete(all: true, from: store) } }
             .modifier(SettingsGlassButtonModifier(prominent: false))
     }
 
@@ -313,10 +310,10 @@ private struct CaptureHistoryView: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("截图历史").font(.headline)
+                Text(L10n.text("截图历史")).font(.headline)
                 FeatureGuideButton(guide: model.guide)
                 Spacer()
-                Text(model.hasMore ? "\(model.assets.count)+ 张" : "\(model.assets.count) 张")
+                Text(model.hasMore ? L10n.text("\(model.assets.count)+ 张") : L10n.text("\(model.assets.count) 张"))
                     .font(.callout).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
             }
             .padding(.leading, 86)
@@ -353,7 +350,7 @@ private struct CaptureHistoryView: View {
             .onAppear { listFocused = true }
             .onDeleteCommand(perform: deleteSelection)
             HStack {
-                Button("删除所选…", systemImage: "trash", action: deleteSelection)
+                Button(L10n.text("删除所选…"), systemImage: "trash", action: deleteSelection)
                     .modifier(SettingsGlassButtonModifier(prominent: false))
                     .keyboardShortcut(.delete, modifiers: .command)
                     .disabled(model.selectedIDs.isEmpty)
@@ -396,11 +393,11 @@ private struct CaptureHistoryView: View {
                     reuseButtons.labelStyle(.iconOnly)
                 }
                 Spacer(minLength: 0)
-                Button("另存为…", systemImage: "square.and.arrow.down") { Task { await model.saveSelection() } }
+                Button(L10n.text("另存为…"), systemImage: "square.and.arrow.down") { Task { await model.saveSelection() } }
                     .disabled(model.isExporting)
                     .keyboardShortcut("s")
                     .modifier(SettingsGlassButtonModifier(prominent: false))
-                Button("复制图片", systemImage: "doc.on.doc") { Task { await model.copySelection() } }
+                Button(L10n.text("复制图片"), systemImage: "doc.on.doc") { Task { await model.copySelection() } }
                     .disabled(model.isExporting)
                     .keyboardShortcut("c")
                     .modifier(SettingsGlassButtonModifier(prominent: true))
@@ -476,7 +473,7 @@ private struct HistoryImage: View {
                 if thumbnail {
                     Image(systemName: "photo").foregroundStyle(.secondary)
                 } else {
-                    ContentUnavailableView("无法预览截图", systemImage: "photo.badge.exclamationmark")
+                    ContentUnavailableView(L10n.text("无法预览截图"), systemImage: "photo.badge.exclamationmark")
                 }
             } else if !thumbnail {
                 ProgressView()

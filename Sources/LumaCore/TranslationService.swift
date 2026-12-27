@@ -42,11 +42,11 @@ public enum TranslationError: Error, Equatable, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .emptyInput:
-            return "没有可翻译的文字。"
+            return L10n.text("没有可翻译的文字。")
         case .unavailable:
-            return "当前设备无法使用系统翻译。"
+            return L10n.text("当前设备无法使用系统翻译。")
         case .cancelled:
-            return "翻译已取消。"
+            return L10n.text("翻译已取消。")
         case let .invalidConfiguration(message):
             return message
         case let .failed(message):

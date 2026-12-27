@@ -4,8 +4,8 @@ import LumaCore
 
 extension CaptureAsset {
     var redactionLabel: String? {
-        if hasRedactedExport == true { return redactedFromID == nil ? "打码前原图" : "较早打码版" }
-        return redactedFromID == nil ? nil : "打码版"
+        if hasRedactedExport == true { return redactedFromID == nil ? L10n.text("打码前原图") : L10n.text("较早打码版") }
+        return redactedFromID == nil ? nil : L10n.text("打码版")
     }
 
     var previewTitle: String {
@@ -22,14 +22,14 @@ final class ResultActions {
         var errorDescription: String? {
             switch self {
             case .missingFile:
-                return "截图文件不存在或无法读取。请重新截图。"
+                return L10n.text("截图文件不存在或无法读取。请重新截图。")
             }
         }
     }
 
     // A pin, preview or latestAsset can still hold a snapshot from before the export.
     private var redactionSources = Set<UUID>()
-    private let confirmEarlierVersion: @MainActor (CaptureAsset, String) -> Bool
+    private let confirmEarlierVersion: @MainActor (CaptureAsset, OriginalAction) -> Bool
     private let imagePasteboard: NSPasteboard
     private let chooseSaveURL: @MainActor (CaptureAsset) -> URL?
     private var exports: [UUID: UUID] = [:]
@@ -84,7 +84,7 @@ final class ResultActions {
         translationResultPanel: TranslationResultPanelController? = nil,
         imagePasteboard: NSPasteboard = .general,
         chooseSaveURL: @escaping @MainActor (CaptureAsset) -> URL? = ResultActions.chooseSaveDestination,
-        confirmEarlierVersion: @escaping @MainActor (CaptureAsset, String) -> Bool = ResultActions.confirmExport
+        confirmEarlierVersion: @escaping @MainActor (CaptureAsset, OriginalAction) -> Bool = ResultActions.confirmExport
     ) {
         self.imagePasteboard = imagePasteboard
         self.chooseSaveURL = chooseSaveURL
@@ -105,22 +105,34 @@ final class ResultActions {
         recognition.clear(removing: ids)
     }
 
-    private func allowExport(_ asset: CaptureAsset, action: String) -> Bool {
+    enum OriginalAction {
+        case copy, save, translate
+
+        var title: String {
+            switch self {
+            case .copy: L10n.text("复制")
+            case .save: L10n.text("保存")
+            case .translate: L10n.text("翻译")
+            }
+        }
+    }
+
+    private func allowExport(_ asset: CaptureAsset, action: OriginalAction) -> Bool {
         guard asset.hasRedactedExport == true || redactionSources.contains(asset.id) else { return true }
         return confirmEarlierVersion(asset, action)
     }
 
-    private static func confirmExport(_ asset: CaptureAsset, action: String) -> Bool {
-        let version = asset.redactedFromID == nil ? "打码前的原图" : "较早的打码版本"
+    private static func confirmExport(_ asset: CaptureAsset, action: OriginalAction) -> Bool {
+        let version = asset.redactedFromID == nil ? L10n.text("打码前的原图") : L10n.text("较早的打码版本")
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "仍要\(action)\(version)？"
-        alert.informativeText = "这张图不包含后续添加的遮蔽，可能显示敏感信息。请确认图片内容后再操作。"
-        if action == "翻译" {
-            alert.informativeText += "使用第三方翻译时，识别出的原文会发送到该服务。"
+        alert.messageText = L10n.text("仍要\(action.title)\(version)？")
+        alert.informativeText = L10n.text("这张图不包含后续添加的遮蔽，可能显示敏感信息。请确认图片内容后再操作。")
+        if action == .translate {
+            alert.informativeText += L10n.text("使用第三方翻译时，识别出的原文会发送到该服务。")
         }
-        alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "仍然\(action)")
+        alert.addButton(withTitle: L10n.text("取消"))
+        alert.addButton(withTitle: L10n.text("仍然\(action.title)"))
         return alert.runModal() == .alertSecondButtonReturn
     }
 
@@ -148,14 +160,18 @@ final class ResultActions {
         return panel.runModal() == .OK ? panel.url : nil
     }
 
-    enum ExportAction: String { case copy = "复制", save = "保存" }
+    enum ExportAction {
+        case copy, save
+
+        var originalAction: OriginalAction { self == .copy ? .copy : .save }
+    }
 
     func exportImage(_ asset: CaptureAsset, document: RedactionDocument, action: ExportAction) async -> Bool {
         guard !Task.isCancelled else { return false }
         let token = UUID()
         exports[token] = asset.id
         defer { exports[token] = nil }
-        guard !document.items.isEmpty || allowExport(asset, action: action.rawValue) else { return false }
+        guard !document.items.isEmpty || allowExport(asset, action: action.originalAction) else { return false }
         // Select the destination before reading the file or rendering a derivative.
         let destination = action == .save ? chooseSaveURL(asset) : nil
         guard !Task.isCancelled, action == .copy || destination != nil else { return false }
@@ -173,7 +189,7 @@ final class ResultActions {
             if pendingCopy === progress { pendingCopy = nil }
             feedback.close()
         }
-        feedback.showIfNeeded(title: "正在\(action.rawValue)截图…")
+        feedback.showIfNeeded(title: action == .copy ? L10n.text("正在复制截图…") : L10n.text("正在保存截图…"))
         do {
             try await feedback.perform {
                 if let destination {
@@ -193,7 +209,7 @@ final class ResultActions {
         } catch {
             if !Task.isCancelled && !progress.isCancelled && !(error is CancellationError) {
                 feedback.close()
-                showError(title: "\(action.rawValue)失败", message: error.localizedDescription)
+                showError(title: L10n.text("\(action.originalAction.title)失败"), message: error.localizedDescription)
             }
             return false
         }
@@ -229,7 +245,7 @@ final class ResultActions {
                 ocrTask = nil
                 guard output.smart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
                     ocrImage = nil
-                    ocrResultPanel.showRecognitionMessage("没有识别到文字，请尝试更清晰或更大的截图。", isError: false)
+                    ocrResultPanel.showRecognitionMessage(L10n.text("没有识别到文字，请尝试更清晰或更大的截图。"), isError: false)
                     return
                 }
                 ocrResultPanel.show(output: output)
@@ -238,7 +254,7 @@ final class ResultActions {
                 guard !Task.isCancelled, requestID == ocrRequestID else { return }
                 ocrImage = nil
                 ocrTask = nil
-                ocrResultPanel.showRecognitionMessage("OCR 失败：\(error.localizedDescription)", isError: true)
+                ocrResultPanel.showRecognitionMessage(L10n.text("OCR 失败：\(error.localizedDescription)"), isError: true)
             }
         }
     }
@@ -249,7 +265,7 @@ final class ResultActions {
             return
         }
 
-        guard allowExport(asset, action: "翻译") else { return }
+        guard allowExport(asset, action: .translate) else { return }
         cancelPendingTranslationPreparation()
         let requestID = translationPreparationRequestID
         translationResultPanel.showLoading()
@@ -265,7 +281,7 @@ final class ResultActions {
         if ocrImage == key, let panel = openOCRPanel, !panel.isRecognizing {
             let text = panel.originalText
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                translationResultPanel.showPreparationMessage("当前原文为空，请先输入文字。", isError: false)
+                translationResultPanel.showPreparationMessage(L10n.text("当前原文为空，请先输入文字。"), isError: false)
                 return
             }
             let source = panel.currentBounds.map { TranslationImageSource(id: key.id, url: key.url, bounds: $0) }
@@ -284,7 +300,7 @@ final class ResultActions {
                 inFlightImage = nil
                 translationPreparationTask = nil
                 guard output.smart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
-                    translationResultPanel.showPreparationMessage("没有识别到可翻译的文字，请尝试更清晰或更大的截图。", isError: false)
+                    translationResultPanel.showPreparationMessage(L10n.text("没有识别到可翻译的文字，请尝试更清晰或更大的截图。"), isError: false)
                     return
                 }
                 let source = TranslationImageSource(id: asset.id, url: url, bounds: output.smartBounds)
@@ -294,7 +310,7 @@ final class ResultActions {
                 guard !Task.isCancelled, requestID == translationPreparationRequestID else { return }
                 inFlightImage = nil
                 translationPreparationTask = nil
-                translationResultPanel.showPreparationMessage("提取截图文字失败：\(error.localizedDescription)", isError: true)
+                translationResultPanel.showPreparationMessage(L10n.text("提取截图文字失败：\(error.localizedDescription)"), isError: true)
             }
         }
     }

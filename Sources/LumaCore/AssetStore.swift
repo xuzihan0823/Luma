@@ -7,9 +7,9 @@ public enum AssetStoreError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case let .invalidFile(url):
-            return "截图文件不存在或不是普通文件：\(url.path)"
+            return L10n.text("截图文件不存在或不是普通文件：\(url.path)")
         case .unreadableIndex:
-            return "无法读取截图历史，已保留原索引。请检查存储目录和文件权限后重新启动。"
+            return L10n.text("无法读取截图历史，已保留原索引。请检查存储目录和文件权限后重新启动。")
         }
     }
 }

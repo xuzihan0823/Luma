@@ -99,7 +99,7 @@ public struct InterruptedRecording: Equatable, Sendable {
     private func withVerifiedFile<T>(_ action: () throws -> T) throws -> T {
         guard Self.safeFolder(url.deletingLastPathComponent()), let handle = RecordingFile.lock(url),
               Self(url: url, handle: handle) == self else {
-            throw CaptureError.unavailable("临时文件已更改、正在使用或无法访问，请重新检查。")
+            throw CaptureError.unavailable(L10n.text("临时文件已更改、正在使用或无法访问，请重新检查。"))
         }
         defer { try? handle.close() }
         return try action()

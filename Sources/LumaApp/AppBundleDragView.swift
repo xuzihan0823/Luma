@@ -1,3 +1,4 @@
+import LumaCore
 import AppKit
 import SwiftUI
 
@@ -98,7 +99,7 @@ final class DraggableAppTileView: NSView, NSDraggingSource {
 
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
-    private let hintLabel = NSTextField(labelWithString: "按住向上拖")
+    private let hintLabel = NSTextField(labelWithString: L10n.text("按住向上拖"))
     private let gripImageView = NSImageView()
 
     private var trackingAreaRef: NSTrackingArea?
@@ -176,7 +177,7 @@ final class DraggableAppTileView: NSView, NSDraggingSource {
 
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("拖动 \(appName) 到上方列表以允许屏幕录制")
+        setAccessibilityLabel(L10n.text("拖动 \(appName) 到上方列表以允许屏幕录制"))
         refreshAppearance()
     }
 

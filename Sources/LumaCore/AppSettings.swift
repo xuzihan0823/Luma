@@ -57,9 +57,9 @@ public enum TranslationProviderKind: String, CaseIterable, Codable, Identifiable
     public var displayName: String {
         switch self {
         case .apple:
-            return "Apple 系统翻译"
+            return L10n.text("Apple 系统翻译")
         case .openAICompatible:
-            return "OpenAI 兼容接口"
+            return L10n.text("OpenAI 兼容接口")
         case .deepL:
             return "DeepL"
         case .googleTranslate:
@@ -70,9 +70,9 @@ public enum TranslationProviderKind: String, CaseIterable, Codable, Identifiable
     public var shortName: String {
         switch self {
         case .apple:
-            return "Apple 系统"
+            return L10n.text("Apple 系统")
         case .openAICompatible:
-            return "OpenAI 兼容"
+            return L10n.text("OpenAI 兼容")
         case .deepL:
             return "DeepL"
         case .googleTranslate:
@@ -100,7 +100,7 @@ public enum DeepLEndpointMode: String, CaseIterable, Codable, Identifiable, Send
     public var displayName: String {
         switch self {
         case .auto:
-            return "自动识别（:fx 走 Free）"
+            return L10n.text("自动识别（:fx 走 Free）")
         case .free:
             return "DeepL Free"
         case .pro:
@@ -132,7 +132,7 @@ public enum TranslationLanguage: String, CaseIterable, Codable, Identifiable, Se
 
     public var displayName: String {
         switch self {
-        case .auto: return "自动检测"
+        case .auto: return L10n.text("自动检测")
         case .zhHans: return "简体中文"
         case .zhHant: return "繁體中文"
         case .en: return "English"
@@ -340,7 +340,7 @@ public struct TranslationSettings: Codable, Equatable, Sendable {
         let settings = sanitized()
         _ = try TranslationKeyAccount(settings: settings)
         if settings.provider == .openAICompatible && settings.openAIModel.isEmpty {
-            throw TranslationError.invalidConfiguration("请先添加一个翻译模型。")
+            throw TranslationError.invalidConfiguration(L10n.text("请先添加一个翻译模型。"))
         }
         let data = try JSONEncoder().encode(settings)
         try beforeCommit()

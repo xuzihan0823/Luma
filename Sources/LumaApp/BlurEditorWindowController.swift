@@ -12,9 +12,9 @@ enum BlurEditorTool: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .smart: return "智能"
-        case .rectangle: return "框选"
-        case .brush: return "画笔"
+        case .smart: return L10n.text("智能")
+        case .rectangle: return L10n.text("框选")
+        case .brush: return L10n.text("画笔")
         }
     }
 }
@@ -29,10 +29,10 @@ enum BlurStyleKind: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .pixelate: return "马赛克"
-        case .gaussianBlur: return "高斯模糊"
-        case .crystallize: return "毛玻璃"
-        case .solid: return "纯色"
+        case .pixelate: return L10n.text("马赛克")
+        case .gaussianBlur: return L10n.text("高斯模糊")
+        case .crystallize: return L10n.text("毛玻璃")
+        case .solid: return L10n.text("纯色")
         }
     }
 
@@ -101,7 +101,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
 
         guard let url = asset.fileURL else {
             close()
-            showError(title: "无法编辑截图", message: "截图不存在或无法读取。")
+            showError(title: L10n.text("无法编辑截图"), message: L10n.text("截图不存在或无法读取。"))
             return
         }
 
@@ -115,7 +115,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
         viewModel.load(url: url) { [weak self] in
             guard let self else { return }
             close()
-            showError(title: "无法编辑截图", message: "截图不存在或无法读取。")
+            showError(title: L10n.text("无法编辑截图"), message: L10n.text("截图不存在或无法读取。"))
         }
 
         let windowSize = fittedWindowSize(logicalImageSize: logicalSize)
@@ -164,10 +164,10 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
         guard !viewModel.document.items.isEmpty else { return true }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "放弃当前打码并打开另一张截图？"
-        alert.informativeText = "当前的遮蔽尚未加入截图历史。点「取消」可返回编辑窗口，选择「完成」保存打码结果。"
-        alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "放弃并打开").hasDestructiveAction = true
+        alert.messageText = L10n.text("放弃当前打码并打开另一张截图？")
+        alert.informativeText = L10n.text("当前的遮蔽尚未加入截图历史。点「取消」可返回编辑窗口，选择「完成」保存打码结果。")
+        alert.addButton(withTitle: L10n.text("取消"))
+        alert.addButton(withTitle: L10n.text("放弃并打开")).hasDestructiveAction = true
         guard alert.runModal() == .alertSecondButtonReturn else {
             panel.makeKeyAndOrderFront(nil)
             return false
@@ -211,7 +211,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
             await preview?.value
             guard !Task.isCancelled else { return }
             guard viewModel.renderedPreviewImage != nil, viewModel.document.items == document.items else {
-                showError(title: "无法导出", message: "遮蔽预览失败，请撤销或调整遮蔽后重试。")
+                showError(title: L10n.text("无法导出"), message: L10n.text("遮蔽预览失败，请撤销或调整遮蔽后重试。"))
                 return
             }
             do {
@@ -228,7 +228,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
                         onHistoryChanged?()
                     } catch {
                         if !Task.isCancelled {
-                            showError(title: "打码图已导出，但无法标记历史原图", message: error.localizedDescription)
+                            showError(title: L10n.text("打码图已导出，但无法标记历史原图"), message: error.localizedDescription)
                         }
                     }
                 case .pin, .done:
@@ -243,7 +243,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
             } catch is CancellationError {
                 return
             } catch {
-                if !Task.isCancelled { showError(title: "导出失败", message: error.localizedDescription) }
+                if !Task.isCancelled { showError(title: L10n.text("导出失败"), message: error.localizedDescription) }
             }
         }
     }
@@ -319,7 +319,7 @@ final class BlurEditorWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        panel.title = "智能模糊"
+        panel.title = L10n.text("智能模糊")
         panel.isReleasedWhenClosed = false
         panel.level = .floating
         panel.isFloatingPanel = true
@@ -662,7 +662,7 @@ final class BlurEditorViewModel: ObservableObject {
                 id: UUID(),
                 bounds: rect,
                 source: .smartBarcode,
-                label: "二维码",
+                label: L10n.text("二维码"),
                 priority: 30
             ))
         }
@@ -671,7 +671,7 @@ final class BlurEditorViewModel: ObservableObject {
                 id: UUID(),
                 bounds: rect,
                 source: .smartFace,
-                label: "人脸",
+                label: L10n.text("人脸"),
                 priority: 25
             ))
         }
@@ -680,7 +680,7 @@ final class BlurEditorViewModel: ObservableObject {
                 id: line.id,
                 bounds: line.bounds,
                 source: .smartTextLine,
-                label: "文字",
+                label: L10n.text("文字"),
                 priority: 10
             ))
         }
@@ -992,9 +992,9 @@ private struct BlurEditorRootView: View {
                     .guideTarget(.recognition, in: viewModel.guide)
 
                 if viewModel.isLoadingPreview {
-                    ProgressView("正在载入截图…").frame(maxHeight: .infinity)
+                    ProgressView(L10n.text("正在载入截图…")).frame(maxHeight: .infinity)
                 } else if !viewModel.isRenderingPreview && viewModel.renderedPreviewImage == nil {
-                    Text("遮蔽预览失败，已阻止导出。请撤销后重试。")
+                    Text(L10n.text("遮蔽预览失败，已阻止导出。请撤销后重试。"))
                         .padding(8).background(.regularMaterial, in: Capsule())
                 }
 
@@ -1009,7 +1009,7 @@ private struct BlurEditorRootView: View {
         .allowsHitTesting(!viewModel.isExporting)
         .overlay {
             if viewModel.isExporting {
-                ProgressView("正在导出…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                ProgressView(L10n.text("正在导出…")).padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1024,7 +1024,7 @@ private struct BlurEditorRootView: View {
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(Color.accentColor)
                             .symbolEffect(.pulse)
-                        Text("正在智能识别…")
+                        Text(L10n.text("正在智能识别…"))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
@@ -1037,7 +1037,7 @@ private struct BlurEditorRootView: View {
                         namespace: smartGlassNamespace
                     ))
                 } else if let error = viewModel.detectionError {
-                    Label("智能识别失败，请手动遮蔽", systemImage: "exclamationmark.triangle")
+                    Label(L10n.text("智能识别失败，请手动遮蔽"), systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.orange).help(error)
                 } else {
                     let detectedCount = viewModel.textLineTargets.count
@@ -1052,7 +1052,7 @@ private struct BlurEditorRootView: View {
                             Image(systemName: viewModel.showSmartOverlays ? "sparkles" : "eye.slash")
                                 .font(.system(size: 11, weight: .medium))
                                 .contentTransition(.symbolEffect(.replace))
-                            Text("智能识别")
+                            Text(L10n.text("智能识别"))
                                 .font(.system(size: 11.5, weight: .medium))
                             Text("\(detectedCount)")
                                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
@@ -1065,7 +1065,7 @@ private struct BlurEditorRootView: View {
                     .modifier(NativeGlassButtonModifier(
                         tint: viewModel.showSmartOverlays ? Color.accentColor.opacity(0.28) : nil
                     ))
-                    .help("显示或隐藏智能识别框（单击识别框直接遮蔽或取消）")
+                    .help(L10n.text("显示或隐藏智能识别框（单击识别框直接遮蔽或取消）"))
                 }
 
                 Spacer(minLength: 8)
@@ -1086,7 +1086,7 @@ private struct BlurEditorRootView: View {
     }
 
     private var compareOriginalPill: some View {
-        Label("原图对比 · 松开恢复", systemImage: "eye.fill")
+        Label(L10n.text("原图对比 · 松开恢复"), systemImage: "eye.fill")
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.primary)
             .padding(.horizontal, 14)
@@ -1113,21 +1113,21 @@ private struct BlurEditorRootView: View {
                 HStack(spacing: 2) {
                     GlassDockIconButton(
                         icon: "arrow.uturn.backward",
-                        tooltip: "撤销 (⌘Z)",
+                        tooltip: L10n.text("撤销 (⌘Z)"),
                         disabled: !viewModel.document.canUndo
                     ) {
                         viewModel.undo()
                     }
                     GlassDockIconButton(
                         icon: "arrow.uturn.forward",
-                        tooltip: "重做 (⇧⌘Z)",
+                        tooltip: L10n.text("重做 (⇧⌘Z)"),
                         disabled: !viewModel.document.canRedo
                     ) {
                         viewModel.redo()
                     }
                     GlassDockIconButton(
                         icon: "xmark.bin",
-                        tooltip: "清空所有遮蔽",
+                        tooltip: L10n.text("清空所有遮蔽"),
                         disabled: viewModel.document.items.isEmpty
                     ) {
                         viewModel.clearAll()
@@ -1148,7 +1148,7 @@ private struct BlurEditorRootView: View {
                     Image(systemName: viewModel.isComparingOriginal ? "eye.fill" : "eye")
                         .font(.system(size: 12, weight: .medium))
                         .contentTransition(.symbolEffect(.replace))
-                    Text("原图")
+                    Text(L10n.text("原图"))
                         .font(.system(size: 12, weight: .medium))
                 }
                 .foregroundStyle(viewModel.isComparingOriginal ? Color.accentColor : .primary)
@@ -1165,14 +1165,14 @@ private struct BlurEditorRootView: View {
                         .onChanged { _ in viewModel.isComparingOriginal = true }
                         .onEnded { _ in viewModel.isComparingOriginal = false }
                 )
-                .help("按住查看无码原图 (空格键)")
+                .help(L10n.text("按住查看无码原图 (空格键)"))
                 .guideTarget(.compare, in: viewModel.guide)
 
                 // Zoom Glass Capsule
                 HStack(spacing: 2) {
                     GlassDockIconButton(
                         icon: "minus.magnifyingglass",
-                        tooltip: "缩小 (⌘-)",
+                        tooltip: L10n.text("缩小 (⌘-)"),
                         disabled: viewModel.zoomScale <= 0.25
                     ) {
                         withAnimation(.snappy(duration: 0.18)) { viewModel.zoomOut() }
@@ -1188,10 +1188,10 @@ private struct BlurEditorRootView: View {
                             .frame(minWidth: 42, minHeight: 28)
                     }
                     .buttonStyle(.plain)
-                    .help("适应窗口 (⌘0)")
+                    .help(L10n.text("适应窗口 (⌘0)"))
                     GlassDockIconButton(
                         icon: "plus.magnifyingglass",
-                        tooltip: "放大 (⌘+)",
+                        tooltip: L10n.text("放大 (⌘+)"),
                         disabled: viewModel.zoomScale >= 4.0
                     ) {
                         withAnimation(.snappy(duration: 0.18)) { viewModel.zoomIn() }
@@ -1211,7 +1211,7 @@ private struct BlurEditorRootView: View {
 
                 // Right native Apple Liquid Glass Action Buttons
                 HStack(spacing: 7) {
-                    Button("取消") {
+                    Button(L10n.text("取消")) {
                         viewModel.onCancel?()
                     }
                     .modifier(NativeGlassButtonModifier(tint: nil))
@@ -1219,39 +1219,39 @@ private struct BlurEditorRootView: View {
                     Button {
                         viewModel.onPin?()
                     } label: {
-                        Label("贴图", systemImage: "pin")
+                        Label(L10n.text("贴图"), systemImage: "pin")
                     }
                     .modifier(NativeGlassButtonModifier(tint: nil))
-                    .help("直接贴图 (⌘P)")
+                    .help(L10n.text("直接贴图 (⌘P)"))
 
                     Button {
                         viewModel.onSave?()
                     } label: {
-                        Label("保存", systemImage: "square.and.arrow.down")
+                        Label(L10n.text("保存"), systemImage: "square.and.arrow.down")
                     }
                     .modifier(NativeGlassButtonModifier(tint: nil))
-                    .help("保存位置 (⌘S)")
+                    .help(L10n.text("保存位置 (⌘S)"))
 
                     Button {
                         viewModel.onCopy?()
                     } label: {
                         Label(
-                            viewModel.justCopied ? "已复制" : "复制",
+                            viewModel.justCopied ? L10n.text("已复制") : L10n.text("复制"),
                             systemImage: viewModel.justCopied ? "checkmark" : "doc.on.doc"
                         )
                         .contentTransition(.symbolEffect(.replace))
                     }
                     .modifier(NativeGlassButtonModifier(tint: viewModel.justCopied ? .green.opacity(0.62) : nil))
-                    .help("复制结果 (⌘C)")
+                    .help(L10n.text("复制结果 (⌘C)"))
 
                     Button {
                         viewModel.onDone?()
                     } label: {
-                        Label("完成", systemImage: "checkmark")
+                        Label(L10n.text("完成"), systemImage: "checkmark")
                             .fontWeight(.semibold)
                     }
                     .modifier(NativeGlassButtonModifier(tint: .accentColor.opacity(0.62)))
-                    .help("保存更改并返回预览 (Return)")
+                    .help(L10n.text("保存更改并返回预览 (Return)"))
                 }
                 .controlSize(.large)
                 .guideTarget(.actions, in: viewModel.guide)
@@ -1296,11 +1296,11 @@ struct BlurEditorToolHint: View {
     private var hintText: String {
         switch tool {
         case .smart:
-            return "单击文字/敏感项打码 · 空白拖拽画框 · 空格看原图"
+            return L10n.text("单击文字/敏感项打码 · 空白拖拽画框 · 空格看原图")
         case .rectangle:
-            return "拖拽框选 · 点选可移动/缩放 · ⌘Z 撤销"
+            return L10n.text("拖拽框选 · 点选可移动/缩放 · ⌘Z 撤销")
         case .brush:
-            return "按住涂抹任意区域 · ⌘Z 撤销"
+            return L10n.text("按住涂抹任意区域 · ⌘Z 撤销")
         }
     }
 }
@@ -1747,7 +1747,7 @@ private final class BlurEditorCanvasView: NSView {
             path.lineWidth = 1.6
             path.stroke()
 
-            let tagText = "\(isRedacted ? "点击取消" : "点击遮蔽") · \(target.label)"
+            let tagText = "\(isRedacted ? L10n.text("点击取消") : L10n.text("点击遮蔽")) · \(target.label)"
             drawFloatingTag(text: tagText, above: r, backgroundColor: accent)
         } else {
             let strokeAlpha: CGFloat
@@ -2101,14 +2101,14 @@ private final class BlurEditorCanvasView: NSView {
 private extension SensitiveCategory {
     var displayName: String {
         switch self {
-        case .phone: return "手机号"
-        case .email: return "邮箱"
-        case .identityCard: return "身份证"
-        case .bankCard: return "银行卡"
-        case .ipAddress: return "IP 地址"
+        case .phone: return L10n.text("手机号")
+        case .email: return L10n.text("邮箱")
+        case .identityCard: return L10n.text("身份证")
+        case .bankCard: return L10n.text("银行卡")
+        case .ipAddress: return L10n.text("IP 地址")
         case .apiKeyToken: return "API Key"
-        case .passwordValue: return "密码/密钥"
-        case .urlSensitiveParameter: return "URL 敏感参数"
+        case .passwordValue: return L10n.text("密码/密钥")
+        case .urlSensitiveParameter: return L10n.text("URL 敏感参数")
         }
     }
 }

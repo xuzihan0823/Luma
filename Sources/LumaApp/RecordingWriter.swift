@@ -5,12 +5,29 @@ import ScreenCaptureKit
 
 enum RecordingSound: String, CaseIterable, Codable, Sendable {
     case silent = "静音", system = "系统声音", mic = "麦克风", mixed = "系统声音与麦克风"
+
+    var title: String {
+        switch self {
+        case .silent: L10n.text("静音")
+        case .system: L10n.text("系统声音")
+        case .mic: L10n.text("麦克风")
+        case .mixed: L10n.text("系统声音与麦克风")
+        }
+    }
     var systemEnabled: Bool { self == .system || self == .mixed }
     var micEnabled: Bool { self == .mic || self == .mixed }
 }
 
 enum RecordingQuality: String, CaseIterable, Codable, Sendable {
     case compact = "节省空间", balanced = "均衡", high = "高清"
+
+    var title: String {
+        switch self {
+        case .compact: L10n.text("节省空间")
+        case .balanced: L10n.text("均衡")
+        case .high: L10n.text("高清")
+        }
+    }
     var bitsPerPixel: Double {
         switch self {
         case .compact: 0.055
@@ -40,7 +57,7 @@ private struct AudioSource {
 
     mutating func read(_ sample: CMSampleBuffer, time: Double, into mixer: inout RecordingAudioMixer,
                        measurePeak: Bool) throws -> Float {
-        let invalid = CaptureError.unavailable("无法转换录制音频。")
+        let invalid = CaptureError.unavailable(L10n.text("无法转换录制音频。"))
         guard let description = sample.formatDescription, description.mediaType == .audio,
               description.mediaSubType == .linearPCM, sample.numSamples > 0 else { throw invalid }
         let source = AVAudioFormat(cmAudioFormatDescription: description)
@@ -133,7 +150,7 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
         ])
         video.expectsMediaDataInRealTime = true
         pixels = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: nil)
-        guard writer.canAdd(video) else { throw CaptureError.unavailable("无法编码这个尺寸的画面。") }
+        guard writer.canAdd(video) else { throw CaptureError.unavailable(L10n.text("无法编码这个尺寸的画面。")) }
         writer.add(video)
         if options.sound != .silent {
             let track = AVAssetWriterInput(mediaType: .audio, outputSettings: [
@@ -141,7 +158,7 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
                 AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 160_000
             ])
             track.expectsMediaDataInRealTime = true
-            guard writer.canAdd(track) else { throw CaptureError.unavailable("无法添加音轨。") }
+            guard writer.canAdd(track) else { throw CaptureError.unavailable(L10n.text("无法添加音轨。")) }
             writer.add(track)
             audio = track
         } else {
@@ -153,7 +170,7 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
     }
 
     static var now: Double { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
-    private var failure: Error { writer.error ?? CaptureError.unavailable("视频写入失败，请检查磁盘空间。") }
+    private var failure: Error { writer.error ?? CaptureError.unavailable(L10n.text("视频写入失败，请检查磁盘空间。")) }
 
     func begin(at host: Double = RecordingWriter.now) {
         queue.sync {
@@ -238,7 +255,7 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
         let drained = try mixer.drain(until: seconds, flush: flush, ready: { audioReady(audio) }) { frame, samples in
             var block: CMBlockBuffer?
             let bytes = samples.count * MemoryLayout<Float>.stride
-            let invalid = CaptureError.unavailable("无法写入录制音频。")
+            let invalid = CaptureError.unavailable(L10n.text("无法写入录制音频。"))
             guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: bytes,
                 blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: bytes,
                 flags: 0, blockBufferOut: &block) == noErr, let block else { throw invalid }
@@ -258,7 +275,7 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
             guard writer.status == .writing else { throw failure }
             // Regular samples and ticks retry without blocking video capture.
             if !flush, seconds - mixer.writtenSeconds >= 2 {
-                throw CaptureError.unavailable("音频编码持续积压，已停止录制。")
+                throw CaptureError.unavailable(L10n.text("音频编码持续积压，已停止录制。"))
             }
         }
         return drained
@@ -281,7 +298,7 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
                             try drain(until: value, flush: false)
                         } catch { fail(error) }
                         warning = audioWarning(at: now, since: start)
-                    } else if now - start > 8 { fail(CaptureError.unavailable("未收到录屏画面。")) }
+                    } else if now - start > 8 { fail(CaptureError.unavailable(L10n.text("未收到录屏画面。"))) }
                 }
                 // Map -54…0 dBFS to 0…1. Valid silent buffers still count as live input.
                 let level = microphonePeak > 0 ? min(1, max(0, 1 + 20 * log10(microphonePeak) / 54)) : 0
@@ -297,9 +314,9 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
         let missingSystem = options.sound.systemEnabled && now - (lastSystem ?? start) > 5
         if missingMic, lastMic != nil { mic = AudioSource(); lastMic = nil }
         if missingSystem, lastSystem != nil { system = AudioSource(); lastSystem = nil }
-        if missingMic && missingSystem { return "音频中断" }
-        if missingMic { return "麦克风中断" }
-        if missingSystem { return "系统音频中断" }
+        if missingMic && missingSystem { return L10n.text("音频中断") }
+        if missingMic { return L10n.text("麦克风中断") }
+        if missingSystem { return L10n.text("系统音频中断") }
         return nil
     }
 
@@ -332,7 +349,7 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
             if try drain(until: timeline.completed, flush: true) {
                 reply.resume(returning: timeline.completed)
             } else if .now() >= deadline {
-                reply.resume(throwing: CaptureError.unavailable("等待音频编码超时，末尾音频可能不完整。"))
+                reply.resume(throwing: CaptureError.unavailable(L10n.text("等待音频编码超时，末尾音频可能不完整。")))
             } else {
                 queue.asyncAfter(deadline: .now() + .milliseconds(10)) { [self] in
                     flushAudio(deadline: deadline, reply: reply)
@@ -349,7 +366,7 @@ final class RecordingWriter: NSObject, SCStreamOutput, AVCaptureAudioDataOutputS
             queue.async { [self] in
                 guard lastTime.isValid else {
                     writer.cancelWriting()
-                    reply.resume(throwing: CaptureError.unavailable("没有录到有效画面。"))
+                    reply.resume(throwing: CaptureError.unavailable(L10n.text("没有录到有效画面。")))
                     return
                 }
                 guard writer.status == .writing else { reply.resume(throwing: failure); return }

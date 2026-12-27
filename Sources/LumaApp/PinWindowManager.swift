@@ -17,7 +17,7 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
 
     func show(asset: CaptureAsset) {
         guard asset.fileURL != nil else {
-            resultActions.showError(title: "无法贴图", message: "截图不存在或无法读取。")
+            resultActions.showError(title: L10n.text("无法贴图"), message: L10n.text("截图不存在或无法读取。"))
             return
         }
 
@@ -120,7 +120,7 @@ final class PinWindowManager: NSObject, NSWindowDelegate {
                 panel.request = nil
                 if panel.bitmap == nil {
                     panel.close()
-                    resultActions.showError(title: "无法贴图", message: "截图不存在或无法读取。")
+                    resultActions.showError(title: L10n.text("无法贴图"), message: L10n.text("截图不存在或无法读取。"))
                 }
                 return
             }
@@ -297,7 +297,7 @@ private final class PinContentView: NSView {
         addSubview(imageView)
 
         closeButton.title = ""
-        closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "关闭")
+        closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: L10n.text("关闭"))
         closeButton.imageScaling = .scaleProportionallyDown
         closeButton.bezelStyle = .regularSquare
         closeButton.isBordered = false
@@ -379,18 +379,18 @@ private final class PinContentView: NSView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
-        menu.addItem(withTitle: "复制", action: #selector(copyPressed), keyEquivalent: "c")
-        menu.addItem(withTitle: "保存位置…", action: #selector(savePressed), keyEquivalent: "s")
-        menu.addItem(withTitle: "提取文字", action: #selector(ocrPressed), keyEquivalent: "o")
-        menu.addItem(withTitle: "翻译", action: #selector(translatePressed), keyEquivalent: "t")
-        menu.addItem(withTitle: "模糊", action: #selector(blurPressed), keyEquivalent: "b")
+        menu.addItem(withTitle: L10n.text("复制"), action: #selector(copyPressed), keyEquivalent: "c")
+        menu.addItem(withTitle: L10n.text("保存位置…"), action: #selector(savePressed), keyEquivalent: "s")
+        menu.addItem(withTitle: L10n.text("提取文字"), action: #selector(ocrPressed), keyEquivalent: "o")
+        menu.addItem(withTitle: L10n.text("翻译"), action: #selector(translatePressed), keyEquivalent: "t")
+        menu.addItem(withTitle: L10n.text("模糊"), action: #selector(blurPressed), keyEquivalent: "b")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "关闭", action: #selector(closePressed), keyEquivalent: "")
+        menu.addItem(withTitle: L10n.text("关闭"), action: #selector(closePressed), keyEquivalent: "")
         menu.items.forEach { item in
             item.target = self
             item.keyEquivalentModifierMask = [.command]
         }
-        let help = menu.insertItem(withTitle: "重看贴图引导", action: #selector(FeatureGuide.replay), keyEquivalent: "", at: menu.items.count - 1)
+        let help = menu.insertItem(withTitle: L10n.text("重看贴图引导"), action: #selector(FeatureGuide.replay), keyEquivalent: "", at: menu.items.count - 1)
         help.target = guide
         return menu
     }

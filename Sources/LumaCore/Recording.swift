@@ -42,12 +42,12 @@ public struct RecordingAudioMixer {
         // Bound the full packet, including its tail, to five seconds of stereo PCM.
         guard offset.isFinite, abs(offset - Double(cursor)) < Double(Self.rate * 5),
               offset + Double(samples.count / 2) <= Double(cursor + Self.rate * 5) else {
-            throw CaptureError.unavailable("音频时间戳异常。")
+            throw CaptureError.unavailable(L10n.text("音频时间戳异常。"))
         }
         let start = Int(offset.rounded())
         let end = start + samples.count / 2
         // A completely stale packet cannot contribute audio or clear an interruption warning.
-        guard end > cursor else { throw CaptureError.unavailable("音频样本已过期。") }
+        guard end > cursor else { throw CaptureError.unavailable(L10n.text("音频样本已过期。")) }
         var frame = max(cursor, start)
         while frame < end {
             let key = frame / Self.block
@@ -107,7 +107,7 @@ public struct RecordingFile: Sendable {
 
     public func publish() throws {
         guard try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 > 0 else {
-            throw CaptureError.unavailable("录制文件为空。")
+            throw CaptureError.unavailable(L10n.text("录制文件为空。"))
         }
         try FileManager.default.moveItem(at: temporary, to: destination)
     }

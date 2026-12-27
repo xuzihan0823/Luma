@@ -14,11 +14,11 @@ enum OCRServiceError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .timedOut:
-            return "文字识别超时，请重试或缩小截图范围。"
+            return L10n.text("文字识别超时，请重试或缩小截图范围。")
         case .missingFile:
-            return "截图文件不存在或无法读取。请重新截图。"
+            return L10n.text("截图文件不存在或无法读取。请重新截图。")
         case .unreadableImage:
-            return "截图文件不是有效的 PNG 图像。请重新截图。"
+            return L10n.text("截图文件不是有效的 PNG 图像。请重新截图。")
         }
     }
 }

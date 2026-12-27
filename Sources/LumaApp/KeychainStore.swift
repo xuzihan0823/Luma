@@ -28,7 +28,7 @@ struct KeychainStore: TranslationKeyStore {
         guard status == errSecSuccess,
               let data = item as? Data,
               let value = String(data: data, encoding: .utf8) else {
-            throw TranslationError.failed("无法读取钥匙串中的 API Key，请检查访问权限后重试。")
+            throw TranslationError.failed(L10n.text("无法读取钥匙串中的 API Key，请检查访问权限后重试。"))
         }
         return value
     }
@@ -38,7 +38,7 @@ struct KeychainStore: TranslationKeyStore {
         guard let value else {
             let status = SecItemDelete(query as CFDictionary)
             guard status == errSecSuccess || status == errSecItemNotFound else {
-                throw TranslationError.failed("无法删除钥匙串中的 API Key。")
+                throw TranslationError.failed(L10n.text("无法删除钥匙串中的 API Key。"))
             }
             return
         }
@@ -55,7 +55,7 @@ struct KeychainStore: TranslationKeyStore {
             status = SecItemAdd(addQuery as CFDictionary, nil)
         }
         guard status == errSecSuccess else {
-            throw TranslationError.failed("无法将 API Key 写入钥匙串。")
+            throw TranslationError.failed(L10n.text("无法将 API Key 写入钥匙串。"))
         }
     }
 }

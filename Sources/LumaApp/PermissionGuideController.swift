@@ -155,7 +155,7 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
         viewModel.didOpenSettings = true
         guard openSystemSettings() else {
             viewModel.status = .checkFailed
-            viewModel.errorMessage = "无法自动打开系统设置。请在系统设置的“隐私与安全性 → 屏幕录制”中添加 \(viewModel.appName)。"
+            viewModel.errorMessage = L10n.text("无法自动打开系统设置。请在系统设置的“隐私与安全性 → 屏幕录制”中添加 \(viewModel.appName)。")
             return
         }
 
@@ -171,7 +171,7 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
     private func handleDragCompleted(accepted: Bool) {
         viewModel.didAttemptDrag = true
         if accepted {
-            viewModel.hudHintOverride = "已拖入列表。如果开关已打开但仍未自动通过，可点击右侧“重启生效”。"
+            viewModel.hudHintOverride = L10n.text("已拖入列表。如果开关已打开但仍未自动通过，可点击右侧“重启生效”。")
         }
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
@@ -201,7 +201,7 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
     private func relaunchApp() {
         let appURL = AppBundleLocator.draggableAppURL()
         guard FileManager.default.fileExists(atPath: appURL.path) else {
-            viewModel.errorMessage = "未找到可重启的应用包，请手动退出并重新打开 \(viewModel.appName)。"
+            viewModel.errorMessage = L10n.text("未找到可重启的应用包，请手动退出并重新打开 \(viewModel.appName)。")
             return
         }
 
@@ -213,7 +213,7 @@ final class PermissionGuideController: NSObject, NSWindowDelegate {
             try process.run()
             NSApp.terminate(nil)
         } catch {
-            viewModel.errorMessage = "自动重启失败，请从菜单栏退出后重新打开 \(viewModel.appName)。"
+            viewModel.errorMessage = L10n.text("自动重启失败，请从菜单栏退出后重新打开 \(viewModel.appName)。")
         }
     }
 
@@ -603,7 +603,7 @@ private struct OnboardingMainView: View {
                 .onHover { closeHovered = $0 }
                 .padding(.top, 16)
                 .padding(.trailing, 16)
-                .help("关闭引导窗口")
+                .help(L10n.text("关闭引导窗口"))
                 .keyboardShortcut(.cancelAction)
             }
         }
@@ -623,12 +623,12 @@ private struct OnboardingMainView: View {
                 .padding(.bottom, 16)
 
             // Heading & concise privacy promise
-            Text("开启屏幕录制权限")
+            Text(L10n.text("开启屏幕录制权限"))
                 .font(.system(size: 22, weight: .semibold))
                 .foregroundStyle(.primary)
                 .padding(.bottom, 8)
 
-            Text("\(viewModel.appName) 需要读取屏幕内容才能完成区域、窗口、全屏与长截图。所有截图仅保存在本机，不会自动上传。")
+            Text(L10n.text("\(viewModel.appName) 需要读取屏幕内容才能完成区域、窗口、全屏与长截图。所有截图仅保存在本机，不会自动上传。"))
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -642,8 +642,8 @@ private struct OnboardingMainView: View {
                 guideStepRow(
                     symbol: "gearshape.fill",
                     symbolColor: OnboardingPalette.brandBlue,
-                    title: "打开系统设置「屏幕录制」",
-                    detail: "自动跳转至隐私与安全性列表，并在底部弹出辅助拖拽条"
+                    title: L10n.text("打开系统设置「屏幕录制」"),
+                    detail: L10n.text("自动跳转至隐私与安全性列表，并在底部弹出辅助拖拽条")
                 )
 
                 Divider()
@@ -652,8 +652,8 @@ private struct OnboardingMainView: View {
                 guideStepRow(
                     symbol: "arrowshape.up.fill",
                     symbolColor: OnboardingPalette.brandBlue,
-                    title: "向上拖入 \(viewModel.appName) 或直接打开开关",
-                    detail: "不必手动找安装包，拖入列表并启用后会自动检测生效"
+                    title: L10n.text("向上拖入 \(viewModel.appName) 或直接打开开关"),
+                    detail: L10n.text("不必手动找安装包，拖入列表并启用后会自动检测生效")
                 )
             }
             .background(
@@ -703,7 +703,7 @@ private struct OnboardingMainView: View {
                 viewModel.onOpenSettings?()
             } label: {
                 HStack(spacing: 6) {
-                    Text(viewModel.didOpenSettings ? "重新打开系统设置" : "前往系统设置授权")
+                    Text(viewModel.didOpenSettings ? L10n.text("重新打开系统设置") : L10n.text("前往系统设置授权"))
                         .font(.system(size: 13.5, weight: .semibold))
                     Image(systemName: "arrow.up.forward")
                         .font(.system(size: 11.5, weight: .semibold))
@@ -718,7 +718,7 @@ private struct OnboardingMainView: View {
             // Quiet secondary row
             HStack(spacing: 16) {
                 if viewModel.didOpenSettings || viewModel.didRequestPermission {
-                    Button("重新检查") {
+                    Button(L10n.text("重新检查")) {
                         viewModel.onRecheck?()
                     }
                     .buttonStyle(.plain)
@@ -728,7 +728,7 @@ private struct OnboardingMainView: View {
                     Text("·")
                         .foregroundStyle(.quaternary)
 
-                    Button("重启以生效") {
+                    Button(L10n.text("重启以生效")) {
                         viewModel.onRelaunch?()
                     }
                     .buttonStyle(.plain)
@@ -739,7 +739,7 @@ private struct OnboardingMainView: View {
                         .foregroundStyle(.quaternary)
                 }
 
-                Button("稍后设置") {
+                Button(L10n.text("稍后设置")) {
                     viewModel.onDismiss?()
                 }
                 .buttonStyle(.plain)
@@ -767,12 +767,12 @@ private struct OnboardingMainView: View {
             }
             .padding(.bottom, 16)
 
-            Text("\(viewModel.appName) 已就绪")
+            Text(L10n.text("\(viewModel.appName) 已就绪"))
                 .font(.system(size: 22, weight: .semibold))
                 .foregroundStyle(.primary)
                 .padding(.bottom, 6)
 
-            Text("屏幕录制权限已开启。随时使用快捷键或顶部菜单栏开始截图。")
+            Text(L10n.text("屏幕录制权限已开启。随时使用快捷键或顶部菜单栏开始截图。"))
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -780,13 +780,13 @@ private struct OnboardingMainView: View {
 
             // Live hotkey reference table
             VStack(spacing: 0) {
-                shortcutRow(title: "区域截图", keys: viewModel.hotKeys.region.displayName)
+                shortcutRow(title: L10n.text("区域截图"), keys: viewModel.hotKeys.region.displayName)
                 Divider().padding(.leading, 16)
-                shortcutRow(title: "全屏截图", keys: viewModel.hotKeys.display.displayName)
+                shortcutRow(title: L10n.text("全屏截图"), keys: viewModel.hotKeys.display.displayName)
                 Divider().padding(.leading, 16)
-                shortcutRow(title: "窗口截图", keys: viewModel.hotKeys.window.displayName)
+                shortcutRow(title: L10n.text("窗口截图"), keys: viewModel.hotKeys.window.displayName)
                 Divider().padding(.leading, 16)
-                shortcutRow(title: "手动长截图", keys: viewModel.hotKeys.longCapture.displayName)
+                shortcutRow(title: L10n.text("手动长截图"), keys: viewModel.hotKeys.longCapture.displayName)
             }
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -805,7 +805,7 @@ private struct OnboardingMainView: View {
             Button {
                 viewModel.onStart?()
             } label: {
-                Text(viewModel.startsTour ? "设置快捷键并试截" : "开始使用")
+                Text(viewModel.startsTour ? L10n.text("设置快捷键并试截") : L10n.text("开始使用"))
                     .font(.system(size: 13.5, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .frame(height: 36)
@@ -936,7 +936,7 @@ private struct SystemSettingsDragHUDView: View {
                         .minimumScaleFactor(0.9)
 
                     HStack(spacing: 8) {
-                        Text(viewModel.hudHintOverride ?? "若已在列表中，直接打开右侧开关即可")
+                        Text(viewModel.hudHintOverride ?? L10n.text("若已在列表中，直接打开右侧开关即可"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -947,12 +947,12 @@ private struct SystemSettingsDragHUDView: View {
                             Button {
                                 viewModel.onRelaunch?()
                             } label: {
-                                Text("重启生效")
+                                Text(L10n.text("重启生效"))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(OnboardingPalette.brandBlue)
                             }
                             .buttonStyle(.plain)
-                            .help("若已开启开关但系统未立即刷新状态，点击重启 \(viewModel.appName)")
+                            .help(L10n.text("若已开启开关但系统未立即刷新状态，点击重启 \(viewModel.appName)"))
                         }
                     }
                 }
@@ -973,7 +973,7 @@ private struct SystemSettingsDragHUDView: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { backHovered = $0 }
-                .help("返回 \(viewModel.appName) 引导窗口")
+                .help(L10n.text("返回 \(viewModel.appName) 引导窗口"))
 
                 DraggableAppTile(
                     appURL: viewModel.appURL,
@@ -994,7 +994,7 @@ private struct SystemSettingsDragHUDView: View {
     }
 
     private var dragHeadlineAttributedString: AttributedString {
-        var result = AttributedString("拖动 ")
+        var result = AttributedString(L10n.text("拖动 "))
         result.foregroundColor = .secondary
 
         var appPart = AttributedString(viewModel.appName)
@@ -1002,11 +1002,11 @@ private struct SystemSettingsDragHUDView: View {
         appPart.foregroundColor = .primary
         result.append(appPart)
 
-        var midPart = AttributedString(" 到上方列表中以允许 ")
+        var midPart = AttributedString(L10n.text(" 到上方列表中以允许 "))
         midPart.foregroundColor = .secondary
         result.append(midPart)
 
-        var permPart = AttributedString("屏幕录制")
+        var permPart = AttributedString(L10n.text("屏幕录制"))
         permPart.font = .system(size: 13.5, weight: .semibold)
         permPart.foregroundColor = .primary
         result.append(permPart)
@@ -1022,17 +1022,17 @@ private struct SystemSettingsDragHUDView: View {
                 .shadow(color: Color.green.opacity(0.28), radius: 8, y: 2)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("已获得屏幕录制权限")
+                Text(L10n.text("已获得屏幕录制权限"))
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.primary)
-                Text("\(viewModel.appName) 已就绪，正在返回主窗口…")
+                Text(L10n.text("\(viewModel.appName) 已就绪，正在返回主窗口…"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
 
             Spacer()
 
-            Button("完成") {
+            Button(L10n.text("完成")) {
                 viewModel.onBackFromHUD?()
             }
             .lumaProminentButtonStyle()

@@ -11,10 +11,10 @@ actor ImageExportWorker {
         case missingFile, clipboardWriteFailed, sourceChanged, protectedDestination
         var errorDescription: String? {
             switch self {
-            case .missingFile: "截图文件不存在或无法读取。请重新截图。"
-            case .clipboardWriteFailed: "无法写入系统剪贴板。"
-            case .protectedDestination: "请另选保存位置，以免覆盖截图历史或原图。"
-            case .sourceChanged: "导出过程中截图文件已改变，请重新尝试。"
+            case .missingFile: L10n.text("截图文件不存在或无法读取。请重新截图。")
+            case .clipboardWriteFailed: L10n.text("无法写入系统剪贴板。")
+            case .protectedDestination: L10n.text("请另选保存位置，以免覆盖截图历史或原图。")
+            case .sourceChanged: L10n.text("导出过程中截图文件已改变，请重新尝试。")
             }
         }
     }
@@ -169,7 +169,7 @@ private struct ImageExportProgressView: View {
                     cancellable = false
                     progress.cancel()
                 } label: {
-                    Text("取消").foregroundStyle(.primary)
+                    Text(L10n.text("取消")).foregroundStyle(.primary)
                 }
                 .keyboardShortcut(.cancelAction)
                 .modifier(SettingsGlassButtonModifier(prominent: false))

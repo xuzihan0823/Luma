@@ -134,7 +134,7 @@ func captureHistoryPreview() async throws {
     #expect(try JSONDecoder().decode(CaptureAsset.self, from: legacy) == original)
 
     var prompts: [String] = []
-    let actions = ResultActions(confirmEarlierVersion: { _, action in prompts.append(action); return false })
+    let actions = ResultActions(confirmEarlierVersion: { _, action in prompts.append(action.title); return false })
     actions.protectRedactionSource(original.id)
     try await fixture.store.markRedactionSource(original.id)
     #expect(await !actions.copyImage(asset: original))
@@ -148,7 +148,7 @@ func captureHistoryPreview() async throws {
     #expect(history.count == 1)
     let source = try #require(history.first)
     #expect(source.id == original.id && source.redactionLabel == "打码前原图")
-    let afterRestart = ResultActions(confirmEarlierVersion: { _, action in prompts.append(action); return false })
+    let afterRestart = ResultActions(confirmEarlierVersion: { _, action in prompts.append(action.title); return false })
     #expect(await !afterRestart.copyImage(asset: source))
     afterRestart.translateImage(asset: source)
     #expect(prompts == ["复制", "保存", "翻译", "复制", "翻译"])

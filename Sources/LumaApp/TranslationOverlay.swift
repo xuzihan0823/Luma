@@ -89,7 +89,7 @@ final class TranslationOverlay: NSScrollView {
         minMagnification = 1
         maxMagnification = 8
         documentView = canvas
-        setAccessibilityLabel("截图译文，双指缩放查看")
+        setAccessibilityLabel(L10n.text("截图译文，双指缩放查看"))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

@@ -31,12 +31,12 @@ struct AppleLanguagePair: Hashable, Sendable {
 
     static func resolve(_ request: TranslationRequest) throws -> Self {
         guard let target = TranslationLanguage(rawValue: request.targetLanguage), target != .auto else {
-            throw TranslationError.failed("请选择目标语言。")
+            throw TranslationError.failed(L10n.text("请选择目标语言。"))
         }
         let source: TranslationLanguage
         if let code = request.sourceLanguage, code != "auto" {
             guard let language = TranslationLanguage(rawValue: code) else {
-                throw TranslationError.failed("请选择支持的源语言。")
+                throw TranslationError.failed(L10n.text("请选择支持的源语言。"))
             }
             source = language
         } else {
@@ -49,7 +49,7 @@ struct AppleLanguagePair: Hashable, Sendable {
 
     private static func detect(_ text: String, target: TranslationLanguage) throws -> TranslationLanguage {
         guard text.contains(where: \.isLetter) else {
-            throw TranslationError.failed("未检测到可翻译的文字。")
+            throw TranslationError.failed(L10n.text("未检测到可翻译的文字。"))
         }
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(text)
@@ -73,7 +73,7 @@ struct AppleLanguagePair: Hashable, Sendable {
         }
         if let source = mapped(language) { return source }
         if text.contains(where: { $0.isASCII && $0.isLetter }) { return .en }
-        throw TranslationError.failed("无法识别原文语言，请在翻译设置中指定源语言。")
+        throw TranslationError.failed(L10n.text("无法识别原文语言，请在翻译设置中指定源语言。"))
     }
 
     private static func mapped(_ language: NLLanguage?) -> TranslationLanguage? {
@@ -96,11 +96,11 @@ enum AppleTranslationIssue: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .sameLanguage(let pair):
-            "原文和目标语言都是\(pair.target.displayName)，请切换目标语言。"
+            L10n.text("原文和目标语言都是\(pair.target.displayName)，请切换目标语言。")
         case .unsupported(let pair):
-            "Apple 不支持\(pair.title)，请切换语言或翻译服务。"
+            L10n.text("Apple 不支持\(pair.title)，请切换语言或翻译服务。")
         case .missing(let pair):
-            "\(pair.title) 离线语言包尚未就绪，请先下载。"
+            L10n.text("\(pair.title) 离线语言包尚未就绪，请先下载。")
         }
     }
 }

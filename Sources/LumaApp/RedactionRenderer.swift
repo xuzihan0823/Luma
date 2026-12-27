@@ -14,11 +14,11 @@ enum RedactionRendererError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidImage:
-            return "无法读取截图图像。"
+            return L10n.text("无法读取截图图像。")
         case .unableToCreateOutput:
-            return "无法生成模糊后的 PNG。"
+            return L10n.text("无法生成模糊后的 PNG。")
         case .incompleteRedaction:
-            return "未能应用全部遮蔽，已停止导出。请检查遮蔽区域后重试。"
+            return L10n.text("未能应用全部遮蔽，已停止导出。请检查遮蔽区域后重试。")
         }
     }
 }
@@ -125,7 +125,7 @@ final class RedactionRenderer {
         }
         guard !items.isEmpty else { return CIImage(cgImage: image) }
         guard image.height <= LongCaptureLimits.heightLimit(width: image.width) else {
-            throw CaptureError.unavailable("图片超出安全渲染大小，请分段截图后再编辑。")
+            throw CaptureError.unavailable(L10n.text("图片超出安全渲染大小，请分段截图后再编辑。"))
         }
 
         let imageSize = CGSize(width: image.width, height: image.height)

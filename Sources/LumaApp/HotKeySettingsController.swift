@@ -1,3 +1,4 @@
+import LumaCore
 import SwiftUI
 
 struct HotKeySettingsTabView: View {
@@ -6,16 +7,16 @@ struct HotKeySettingsTabView: View {
     var body: some View {
         Form {
             Section {
-                hotKeyRow("区域截图", .region)
+                hotKeyRow(L10n.text("区域截图"), .region)
                     .background(SpotlightAnchor { viewModel.regionPicker = $0 })
-                hotKeyRow("全屏截图", .display)
-                hotKeyRow("窗口截图", .window)
-                hotKeyRow("手动长截图", .longCapture)
-                hotKeyRow("屏幕录制", .screenRecording)
+                hotKeyRow(L10n.text("全屏截图"), .display)
+                hotKeyRow(L10n.text("窗口截图"), .window)
+                hotKeyRow(L10n.text("手动长截图"), .longCapture)
+                hotKeyRow(L10n.text("屏幕录制"), .screenRecording)
             } header: {
-                Text("全局快捷键")
+                Text(L10n.text("全局快捷键"))
             } footer: {
-                Text("点「录入」后，按住 ⌘、⌥ 或 ⌃ 再按其他键，可同时按住 ⇧。按 Esc 取消。\n也可从列表选择预设。每个功能需使用不同的组合键，保存后生效。")
+                Text(L10n.text("点「录入」后，按住 ⌘、⌥ 或 ⌃ 再按其他键，可同时按住 ⇧。按 Esc 取消。\n也可从列表选择预设。每个功能需使用不同的组合键，保存后生效。"))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -23,12 +24,12 @@ struct HotKeySettingsTabView: View {
         .scrollContentBackground(.hidden)
         .safeAreaInset(edge: .bottom) {
             SettingsGlassActionBar(status: viewModel.recordingCommand == nil ? viewModel.hotKeyStatus : nil) {
-                Button("恢复默认") {
+                Button(L10n.text("恢复默认")) {
                     viewModel.resetHotKeysToDefaults()
                 }
                 .modifier(SettingsGlassButtonModifier(prominent: false))
 
-                Button("保存快捷键") {
+                Button(L10n.text("保存快捷键")) {
                     viewModel.saveHotKeys()
                 }
                 .modifier(SettingsGlassButtonModifier(prominent: true))
@@ -67,7 +68,7 @@ struct HotKeySettingsTabView: View {
                 .fixedSize()
                 .disabled(viewModel.recordingCommand != nil)
             }
-            Button(active ? "取消" : "录入") {
+            Button(active ? L10n.text("取消") : L10n.text("录入")) {
                 if active {
                     viewModel.cancelHotKeyRecording()
                 } else {
@@ -75,7 +76,7 @@ struct HotKeySettingsTabView: View {
                 }
             }
             .modifier(SettingsGlassButtonModifier(prominent: false))
-            .accessibilityLabel(active ? "取消录入" : "录入" + title + "快捷键")
+            .accessibilityLabel(active ? L10n.text("取消录入") : L10n.text("录入\(title)快捷键"))
         }
     }
 }

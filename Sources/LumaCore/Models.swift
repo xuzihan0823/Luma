@@ -73,11 +73,11 @@ public enum CaptureError: Error, LocalizedError, Sendable, Equatable {
     public var errorDescription: String? {
         switch self {
         case .busy:
-            return "已有一个截图会话正在运行。"
+            return L10n.text("已有一个截图会话正在运行。")
         case .cancelled:
-            return "截图已取消。"
+            return L10n.text("截图已取消。")
         case .permissionDenied:
-            return "需要屏幕录制权限。"
+            return L10n.text("需要屏幕录制权限。")
         case let .unavailable(message):
             return message
         }

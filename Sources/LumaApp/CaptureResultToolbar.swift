@@ -73,7 +73,7 @@ final class CaptureResultToolbarController: NSObject {
 
     func show(asset: CaptureAsset, onboarding: Bool = false) {
         guard let url = asset.fileURL else {
-            resultActions.showError(title: "无法显示截图", message: "截图不存在或无法读取。")
+            resultActions.showError(title: L10n.text("无法显示截图"), message: L10n.text("截图不存在或无法读取。"))
             return
         }
         releaseTask?.cancel()
@@ -102,7 +102,7 @@ final class CaptureResultToolbarController: NSObject {
             guard !Task.isCancelled, let self else { return }
             guard let image else {
                 dismissPanel()
-                resultActions.showError(title: "无法显示截图", message: "截图不存在或无法读取。")
+                resultActions.showError(title: L10n.text("无法显示截图"), message: L10n.text("截图不存在或无法读取。"))
                 return
             }
             viewModel.previewImage = NSImage(cgImage: image, size: .zero)
@@ -345,7 +345,7 @@ private final class CaptureResultPreviewViewModel: ObservableObject {
     weak var toolbarAnchor: NSView?
     @Published var isLoading = false
     @Published var previewImage: NSImage?
-    @Published var modeTitle: String = "区域截图"
+    @Published var modeTitle: String = L10n.text("区域截图")
     @Published var dimensionText: String = ""
 
     var onPin: (() -> Void)?
@@ -441,12 +441,12 @@ private struct CaptureResultPreviewView: View {
             .animation(.easeOut(duration: 0.12), value: closeHovered)
             .overlay(alignment: .trailing) {
                 if closeHovered {
-                    HoverShortcutTooltip(title: "关闭", shortcut: "Esc")
+                    HoverShortcutTooltip(title: L10n.text("关闭"), shortcut: "Esc")
                         .offset(x: -30)
                         .transition(.opacity.combined(with: .offset(x: 4)))
                 }
             }
-            .help("关闭 (Esc)")
+            .help(L10n.text("关闭 (Esc)"))
             .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 4)
@@ -466,7 +466,7 @@ private struct CaptureResultPreviewView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .padding(4)
             } else if viewModel.isLoading {
-                ProgressView().controlSize(.small).accessibilityLabel("正在加载截图预览")
+                ProgressView().controlSize(.small).accessibilityLabel(L10n.text("正在加载截图预览"))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -483,8 +483,8 @@ private struct CaptureResultPreviewView: View {
         HStack(spacing: 4) {
             ToolbarSVGActionButton(
                 icon: .blur,
-                title: "模糊",
-                tooltipTitle: "智能模糊",
+                title: L10n.text("模糊"),
+                tooltipTitle: L10n.text("智能模糊"),
                 shortcutHint: "⌘B",
                 tooltipAlignment: .topLeading,
                 statusTint: nil
@@ -492,8 +492,8 @@ private struct CaptureResultPreviewView: View {
 
             ToolbarSVGActionButton(
                 icon: .pin,
-                title: "贴图",
-                tooltipTitle: "贴图",
+                title: L10n.text("贴图"),
+                tooltipTitle: L10n.text("贴图"),
                 shortcutHint: "⌘P",
                 tooltipAlignment: .topLeading,
                 statusTint: nil
@@ -503,8 +503,8 @@ private struct CaptureResultPreviewView: View {
 
             ToolbarSVGActionButton(
                 icon: .copy,
-                title: "复制",
-                tooltipTitle: "复制",
+                title: L10n.text("复制"),
+                tooltipTitle: L10n.text("复制"),
                 shortcutHint: "⌘C",
                 tooltipAlignment: .top,
                 statusTint: nil
@@ -514,8 +514,8 @@ private struct CaptureResultPreviewView: View {
 
             ToolbarSVGActionButton(
                 icon: .save,
-                title: "保存",
-                tooltipTitle: "保存位置",
+                title: L10n.text("保存"),
+                tooltipTitle: L10n.text("保存位置"),
                 shortcutHint: "⌘S",
                 tooltipAlignment: .top,
                 statusTint: nil
@@ -525,8 +525,8 @@ private struct CaptureResultPreviewView: View {
 
             ToolbarSVGActionButton(
                 icon: .ocr,
-                title: "提取文字",
-                tooltipTitle: "提取文字",
+                title: L10n.text("提取文字"),
+                tooltipTitle: L10n.text("提取文字"),
                 shortcutHint: "⌘O",
                 tooltipAlignment: .top,
                 statusTint: nil
@@ -537,8 +537,8 @@ private struct CaptureResultPreviewView: View {
 
             ToolbarSVGActionButton(
                 icon: .translate,
-                title: "翻译",
-                tooltipTitle: "翻译",
+                title: L10n.text("翻译"),
+                tooltipTitle: L10n.text("翻译"),
                 shortcutHint: "⌘T",
                 tooltipAlignment: .topTrailing,
                 statusTint: nil
@@ -583,6 +583,7 @@ private struct ToolbarSVGActionButton: View {
                 Text(title)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(statusTint ?? Color.primary.opacity(isHovered ? 1.0 : 0.82))
+                    .fixedSize(horizontal: true, vertical: false)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
@@ -674,10 +675,10 @@ private struct ResultLegacyChromeModifier: ViewModifier {
 extension CaptureMode {
     var displayName: String {
         switch self {
-        case .region: return "区域截图"
-        case .display: return "全屏截图"
-        case .window: return "窗口截图"
-        case .longCapture: return "长截图"
+        case .region: return L10n.text("区域截图")
+        case .display: return L10n.text("全屏截图")
+        case .window: return L10n.text("窗口截图")
+        case .longCapture: return L10n.text("长截图")
         }
     }
 }

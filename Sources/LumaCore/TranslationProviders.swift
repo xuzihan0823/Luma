@@ -12,14 +12,14 @@ struct TranslationOrigin: Equatable {
               parts.user == nil, parts.password == nil,
               parts.rangeOfPort == nil || parts.port != nil,
               (1...65535).contains(parts.port ?? 443) else {
-            throw TranslationError.invalidConfiguration("请填写有效的翻译服务地址，不要在地址中包含账号或密码。")
+            throw TranslationError.invalidConfiguration(L10n.text("请填写有效的翻译服务地址，不要在地址中包含账号或密码。"))
         }
         if host.hasPrefix("[") {
             var address = in6_addr()
             var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
             guard host.hasSuffix("]"), inet_pton(AF_INET6, String(host.dropFirst().dropLast()), &address) == 1,
                   let normalized = inet_ntop(AF_INET6, &address, &buffer, socklen_t(INET6_ADDRSTRLEN)) else {
-                throw TranslationError.invalidConfiguration("翻译服务的 IPv6 地址无效。")
+                throw TranslationError.invalidConfiguration(L10n.text("翻译服务的 IPv6 地址无效。"))
             }
             host = "[\(String(cString: normalized))]"
         }
@@ -27,7 +27,7 @@ struct TranslationOrigin: Equatable {
         let localIPv4 = host.hasPrefix("127.") && inet_pton(AF_INET, host, &ipv4) == 1
         isLoopback = host == "localhost" || localIPv4 || host == "[::1]"
         guard scheme == "https" || isLoopback else {
-            throw TranslationError.invalidConfiguration("远程翻译服务必须使用 HTTPS。仅本机回环地址允许使用 HTTP。")
+            throw TranslationError.invalidConfiguration(L10n.text("远程翻译服务必须使用 HTTPS。仅本机回环地址允许使用 HTTP。"))
         }
         let port = parts.port ?? (scheme == "https" ? 443 : 80)
         identifier = "\(scheme)://\(host):\(port)"
@@ -75,7 +75,7 @@ public struct URLSessionTranslationHTTPClient: TranslationHTTPClient {
     ) async throws -> (Data, HTTPURLResponse) {
         let (bytes, response) = try await URLSession.shared.bytes(for: request, delegate: TranslationRedirectDelegate())
         guard let http = response as? HTTPURLResponse else {
-            throw TranslationError.failed("收到无效的网络响应。")
+            throw TranslationError.failed(L10n.text("收到无效的网络响应。"))
         }
         if (200..<300).contains(http.statusCode), http.mimeType == "text/event-stream" {
             for try await line in bytes.lines {
@@ -98,7 +98,7 @@ public struct URLSessionTranslationHTTPClient: TranslationHTTPClient {
         }
         let (data, response) = try await URLSession.shared.data(for: timedRequest, delegate: TranslationRedirectDelegate())
         guard let httpResponse = response as? HTTPURLResponse else {
-            throw TranslationError.failed("收到无效的网络响应。")
+            throw TranslationError.failed(L10n.text("收到无效的网络响应。"))
         }
         return (data, httpResponse)
     }
@@ -141,7 +141,7 @@ public struct OpenAICompatibleTranslationService: TranslationService {
             let data: [Model]
         }
         guard let list = try? JSONDecoder().decode(ListResponse.self, from: data) else {
-            throw TranslationError.failed("无法解析模型列表，请检查接口地址或手动添加模型。")
+            throw TranslationError.failed(L10n.text("无法解析模型列表，请检查接口地址或手动添加模型。"))
         }
         let ids = list.data.compactMap { $0.id?.trimmingCharacters(in: .whitespacesAndNewlines) }
         return Set(ids.filter { !$0.isEmpty }).sorted()
@@ -151,7 +151,7 @@ public struct OpenAICompatibleTranslationService: TranslationService {
         let (endpoint, origin) = try Self.resolveEndpoint(from: configuration.baseURL, resource: resource)
         let apiKey = configuration.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if apiKey.isEmpty && !origin.isLoopback {
-            throw TranslationError.invalidConfiguration("请先在设置中填写 OpenAI 兼容接口的 API Key。")
+            throw TranslationError.invalidConfiguration(L10n.text("请先在设置中填写 OpenAI 兼容接口的 API Key。"))
         }
         var request = URLRequest(url: endpoint)
         request.timeoutInterval = 30
@@ -179,7 +179,7 @@ public struct OpenAICompatibleTranslationService: TranslationService {
         var urlRequest = try authorizedRequest(resource: "/chat/completions")
         let model = configuration.model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard model.isEmpty == false else {
-            throw TranslationError.invalidConfiguration("请先在设置中填写模型名称（例如 gpt-4o-mini）。")
+            throw TranslationError.invalidConfiguration(L10n.text("请先在设置中填写模型名称（例如 gpt-4o-mini）。"))
         }
 
         let targetLang = TranslationLanguage.fromIdentifier(request.targetLanguage)
@@ -258,14 +258,14 @@ public struct OpenAICompatibleTranslationService: TranslationService {
         do {
             decoded = try JSONDecoder().decode(ChatResponse.self, from: data)
         } catch {
-            throw TranslationError.failed("无法解析 OpenAI 兼容接口返回的数据。")
+            throw TranslationError.failed(L10n.text("无法解析 OpenAI 兼容接口返回的数据。"))
         }
 
         try checkFinishReason(decoded.choices.first?.finish_reason)
         guard let content = decoded.choices.first?.message.content?
             .trimmingCharacters(in: .whitespacesAndNewlines),
               content.isEmpty == false else {
-            throw TranslationError.failed("翻译接口返回了空内容。")
+            throw TranslationError.failed(L10n.text("翻译接口返回了空内容。"))
         }
 
         return TranslationResult(
@@ -290,11 +290,11 @@ public struct OpenAICompatibleTranslationService: TranslationService {
     ) throws -> (url: URL, origin: TranslationOrigin) {
         let trimmed = rawBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.isEmpty == false else {
-            throw TranslationError.invalidConfiguration("请先在设置中填写 OpenAI 兼容接口的 Base URL。")
+            throw TranslationError.invalidConfiguration(L10n.text("请先在设置中填写 OpenAI 兼容接口的 Base URL。"))
         }
 
         guard var parts = URLComponents(string: trimmed), parts.fragment == nil else {
-            throw TranslationError.invalidConfiguration("Base URL 格式无效。")
+            throw TranslationError.invalidConfiguration(L10n.text("Base URL 格式无效。"))
         }
         var path = parts.percentEncodedPath
         while path.hasSuffix("/") { path.removeLast() }
@@ -302,28 +302,28 @@ public struct OpenAICompatibleTranslationService: TranslationService {
         if path.hasSuffix(chatPath) { path.removeLast(chatPath.count) }
         parts.percentEncodedPath = path + resource
         guard let url = parts.url else {
-            throw TranslationError.invalidConfiguration("Base URL 格式无效。")
+            throw TranslationError.invalidConfiguration(L10n.text("Base URL 格式无效。"))
         }
         return (url, try TranslationOrigin(url))
     }
 
     private static func mapHTTPError(statusCode: Int, data: Data) -> TranslationError {
         if let message = extractErrorMessage(from: data) {
-            return .failed("OpenAI 接口错误（HTTP \(statusCode)）：\(message)")
+            return .failed(L10n.text("OpenAI 接口错误（HTTP \(statusCode)）：\(message)"))
         }
         if statusCode == 401 || statusCode == 403 {
-            return .failed("OpenAI API Key 无效或无访问权限（HTTP \(statusCode)）。")
+            return .failed(L10n.text("OpenAI API Key 无效或无访问权限（HTTP \(statusCode)）。"))
         }
-        return .failed("OpenAI 接口请求失败（HTTP \(statusCode)）。")
+        return .failed(L10n.text("OpenAI 接口请求失败（HTTP \(statusCode)）。"))
     }
 }
 
 private func checkFinishReason(_ reason: String?) throws {
     guard let reason, !reason.isEmpty, reason.lowercased() != "stop" else { return }
     if ["length", "max_tokens"].contains(reason.lowercased()) {
-        throw TranslationError.failed("模型输出达到长度限制，译文不完整。请缩短原文或更换模型。")
+        throw TranslationError.failed(L10n.text("模型输出达到长度限制，译文不完整。请缩短原文或更换模型。"))
     }
-    throw TranslationError.failed("模型未正常完成翻译（\(reason)）。")
+    throw TranslationError.failed(L10n.text("模型未正常完成翻译（\(reason)）。"))
 }
 
 private actor ChatEvents {
@@ -345,7 +345,7 @@ private actor ChatEvents {
         if value == "[DONE]" { completed = true; return nil }
         let data = Data(value.utf8)
         guard let event = try? JSONDecoder().decode(Event.self, from: data) else {
-            throw TranslationError.failed(extractErrorMessage(from: data) ?? "无法解析流式翻译响应。")
+            throw TranslationError.failed(extractErrorMessage(from: data) ?? L10n.text("无法解析流式翻译响应。"))
         }
         guard let choice = event.choices.first else { return nil }
         try checkFinishReason(choice.finish_reason)
@@ -356,9 +356,9 @@ private actor ChatEvents {
     }
 
     func finish() throws -> String {
-        guard completed else { throw TranslationError.failed("翻译连接中断，译文不完整。") }
+        guard completed else { throw TranslationError.failed(L10n.text("翻译连接中断，译文不完整。")) }
         let result = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !result.isEmpty else { throw TranslationError.failed("翻译接口返回了空内容。") }
+        guard !result.isEmpty else { throw TranslationError.failed(L10n.text("翻译接口返回了空内容。")) }
         return result
     }
 }
@@ -394,7 +394,7 @@ public struct DeepLTranslationService: TranslationService {
 
         let apiKey = configuration.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard apiKey.isEmpty == false else {
-            throw TranslationError.invalidConfiguration("请先在设置中填写 DeepL API Key。")
+            throw TranslationError.invalidConfiguration(L10n.text("请先在设置中填写 DeepL API Key。"))
         }
 
         let endpoint = Self.resolveEndpointURL(apiKey: apiKey, mode: configuration.endpointMode)
@@ -438,11 +438,11 @@ public struct DeepLTranslationService: TranslationService {
         do {
             decoded = try JSONDecoder().decode(DeepLResponse.self, from: data)
         } catch {
-            throw TranslationError.failed("无法解析 DeepL 返回的数据。")
+            throw TranslationError.failed(L10n.text("无法解析 DeepL 返回的数据。"))
         }
 
         guard let item = decoded.translations.first else {
-            throw TranslationError.failed("DeepL 返回了空的翻译结果。")
+            throw TranslationError.failed(L10n.text("DeepL 返回了空的翻译结果。"))
         }
 
         return TranslationResult(
@@ -470,15 +470,15 @@ public struct DeepLTranslationService: TranslationService {
 
     private static func mapHTTPError(statusCode: Int, data: Data) -> TranslationError {
         if statusCode == 403 {
-            return .failed("DeepL API Key 无效，或 Free / Pro 接口模式不匹配。")
+            return .failed(L10n.text("DeepL API Key 无效，或 Free / Pro 接口模式不匹配。"))
         }
         if statusCode == 456 {
-            return .failed("DeepL 翻译配额已用尽。")
+            return .failed(L10n.text("DeepL 翻译配额已用尽。"))
         }
         if let message = extractErrorMessage(from: data) {
-            return .failed("DeepL 接口错误（HTTP \(statusCode)）：\(message)")
+            return .failed(L10n.text("DeepL 接口错误（HTTP \(statusCode)）：\(message)"))
         }
-        return .failed("DeepL 请求失败（HTTP \(statusCode)）。")
+        return .failed(L10n.text("DeepL 请求失败（HTTP \(statusCode)）。"))
     }
 }
 
@@ -511,7 +511,7 @@ public struct GoogleTranslationService: TranslationService {
 
         let apiKey = configuration.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard apiKey.isEmpty == false else {
-            throw TranslationError.invalidConfiguration("请先在设置中填写 Google Translate API Key。")
+            throw TranslationError.invalidConfiguration(L10n.text("请先在设置中填写 Google Translate API Key。"))
         }
 
         let targetCode = TranslationLanguage.fromIdentifier(request.targetLanguage)?.googleCode
@@ -560,11 +560,11 @@ public struct GoogleTranslationService: TranslationService {
         do {
             decoded = try JSONDecoder().decode(GoogleResponse.self, from: data)
         } catch {
-            throw TranslationError.failed("无法解析 Google Translate 返回的数据。")
+            throw TranslationError.failed(L10n.text("无法解析 Google Translate 返回的数据。"))
         }
 
         guard let item = decoded.data.translations.first else {
-            throw TranslationError.failed("Google Translate 返回了空的翻译结果。")
+            throw TranslationError.failed(L10n.text("Google Translate 返回了空的翻译结果。"))
         }
 
         return TranslationResult(
@@ -576,12 +576,12 @@ public struct GoogleTranslationService: TranslationService {
 
     private static func mapHTTPError(statusCode: Int, data: Data) -> TranslationError {
         if let message = extractErrorMessage(from: data) {
-            return .failed("Google Translate 错误（HTTP \(statusCode)）：\(message)")
+            return .failed(L10n.text("Google Translate 错误（HTTP \(statusCode)）：\(message)"))
         }
         if statusCode == 400 || statusCode == 403 {
-            return .failed("Google Translate API Key 无效或未启用 Cloud Translation API（HTTP \(statusCode)）。")
+            return .failed(L10n.text("Google Translate API Key 无效或未启用 Cloud Translation API（HTTP \(statusCode)）。"))
         }
-        return .failed("Google Translate 请求失败（HTTP \(statusCode)）。")
+        return .failed(L10n.text("Google Translate 请求失败（HTTP \(statusCode)）。"))
     }
 }
 
@@ -600,7 +600,7 @@ private func performHTTP(
     } catch let urlError as URLError where urlError.code == .cancelled {
         throw TranslationError.cancelled
     } catch {
-        throw TranslationError.failed("网络请求失败：\(error.localizedDescription)")
+        throw TranslationError.failed(L10n.text("网络请求失败：\(error.localizedDescription)"))
     }
 }
 

@@ -6,6 +6,7 @@ import LumaCore
 @MainActor
 final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func main() {
+        L10n.use(InterfaceLanguage.load())
         if CommandLine.arguments.dropFirst().elementsEqual([VisionWorker.argument]) {
             DispatchQueue.global(qos: .userInitiated).async {
                 VisionWorker.serve()
@@ -31,7 +32,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings: recordingSettings,
         permission: { [weak self] in self?.permissionGuide.show() },
         report: { [weak self] message in
-            self?.resultActions.showError(title: "屏幕录制", message: message)
+            self?.resultActions.showError(title: L10n.text("屏幕录制"), message: message)
         },
         activity: { [weak self] active in
             self?.statusItem.button?.title = active ? " ●" : ""
@@ -74,7 +75,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let shortcutWarning = NSMenuItem(title: "", action: #selector(openHotKeys), keyEquivalent: "")
     private let accessReminder = ScreenAccessReminder()
     private let permissionWarning = NSMenuItem(
-        title: "屏幕录制权限未开启，点此设置…", action: #selector(openPermissionGuide), keyEquivalent: ""
+        title: "", action: #selector(openPermissionGuide), keyEquivalent: ""
     )
     private lazy var permissionGuide = PermissionGuideController(
         hotKeyPreferencesProvider: { [weak self] in
@@ -84,14 +85,18 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.observeScreenAccess(authorized, guideVisible: true)
         }
     )
-    private lazy var settingsWindow = SettingsWindowController(
-        hotKeyManager: hotKeyManager,
-        historyRetention: historyRetention,
-        recordingSettings: recordingSettings,
-        onTranslationSettingsChanged: { [weak self] in
-            self?.resultActions.refreshTranslationSettings()
-        }
-    )
+    private lazy var settingsWindow: SettingsWindowController = {
+        let controller = SettingsWindowController(
+            hotKeyManager: hotKeyManager,
+            historyRetention: historyRetention,
+            recordingSettings: recordingSettings,
+            onTranslationSettingsChanged: { [weak self] in
+                self?.resultActions.refreshTranslationSettings()
+            }
+        )
+        controller.onInterfaceLanguageChanged = { [weak self] in self?.refreshMenus() }
+        return controller
+    }()
     private lazy var resultToolbar = CaptureResultToolbarController(
         pinWindowManager: pinWindowManager,
         resultActions: resultActions,
@@ -137,7 +142,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             let keys = self.hotKeyManager.unavailable.map { self.hotKeyManager.preferences.option(for: $0).displayName }
             self.shortcutWarning.isHidden = keys.isEmpty
-            self.shortcutWarning.title = "快捷键不可用：\(keys.joined(separator: "、"))，点此更改…"
+            self.shortcutWarning.title = L10n.text("快捷键不可用：\(keys.joined(separator: L10n.text("、")))，点此更改…")
         }
         hotKeyManager.registerDefaults()
 
@@ -202,26 +207,35 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotKeyManager.stop()
     }
 
+    private func refreshMenus() {
+        installStandardEditMenu()
+        statusItem.menu?.removeAllItems()
+        statusItem.menu = makeMenu()
+        hotKeyManager.onAvailabilityChanged?()
+        recheckScreenAccess()
+    }
+
     func makeMenu() -> NSMenu {
         let menu = NSMenu()
         menu.delegate = self
+        permissionWarning.title = L10n.text("屏幕录制权限未开启，点此设置…")
         permissionWarning.isHidden = true
         permissionWarning.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
         menu.addItem(permissionWarning)
-        menu.addItem(NSMenuItem(title: "区域截图", action: #selector(captureRegion), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "全屏截图", action: #selector(captureDisplay), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "窗口截图", action: #selector(captureWindow), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "滚动长截图", action: #selector(captureLong), keyEquivalent: ""))
-        menu.addItem(withTitle: "屏幕录制…", action: #selector(showRecording), keyEquivalent: "")
-        menu.addItem(withTitle: "暂停录制", action: #selector(pauseRecording), keyEquivalent: "")
-        menu.addItem(withTitle: "停止并保存录制", action: #selector(stopRecording), keyEquivalent: "")
-        menu.addItem(withTitle: "恢复未完成的录屏…", action: #selector(recoverRecording), keyEquivalent: "")
+        menu.addItem(NSMenuItem(title: L10n.text("区域截图"), action: #selector(captureRegion), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: L10n.text("全屏截图"), action: #selector(captureDisplay), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: L10n.text("窗口截图"), action: #selector(captureWindow), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: L10n.text("滚动长截图"), action: #selector(captureLong), keyEquivalent: ""))
+        menu.addItem(withTitle: L10n.text("屏幕录制…"), action: #selector(showRecording), keyEquivalent: "")
+        menu.addItem(withTitle: L10n.text("暂停录制"), action: #selector(pauseRecording), keyEquivalent: "")
+        menu.addItem(withTitle: L10n.text("停止并保存录制"), action: #selector(stopRecording), keyEquivalent: "")
+        menu.addItem(withTitle: L10n.text("恢复未完成的录屏…"), action: #selector(recoverRecording), keyEquivalent: "")
         menu.addItem(shortcutWarning)
-        menu.addItem(withTitle: "截图历史…", action: #selector(showHistoryPanel), keyEquivalent: "")
-        menu.addItem(NSMenuItem(title: "使用引导…", action: #selector(startGuide), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ","))
+        menu.addItem(withTitle: L10n.text("截图历史…"), action: #selector(showHistoryPanel), keyEquivalent: "")
+        menu.addItem(NSMenuItem(title: L10n.text("使用引导…"), action: #selector(startGuide), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: L10n.text("设置…"), action: #selector(openSettings), keyEquivalent: ","))
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "退出 Luma", action: #selector(terminate), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: L10n.text("退出 Luma"), action: #selector(terminate), keyEquivalent: "q"))
 
         for item in menu.items {
             item.target = self
@@ -257,7 +271,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         permissionWarning.isHidden = authorized
         // Leave the recording marker in the button title untouched.
         guard let button = statusItem?.button else { return }
-        let label = authorized ? "Luma" : "Luma · 屏幕录制权限未开启"
+        let label = authorized ? "Luma" : L10n.text("Luma · 屏幕录制权限未开启")
         button.toolTip = label
         button.setAccessibilityLabel(label)
         button.image = authorized ? makeStatusItemImage()
@@ -275,15 +289,15 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for item in menu.items {
             switch item.action {
             case #selector(showRecording):
-                item.title = recording.busy ? "显示录制控制条" : "屏幕录制…"
+                item.title = recording.busy ? L10n.text("显示录制控制条") : L10n.text("屏幕录制…")
             case #selector(recoverRecording):
                 item.isHidden = recording.busy
             case #selector(pauseRecording):
                 item.isHidden = !recording.canToggle
-                item.title = recording.phase == .paused ? "继续录制" : "暂停录制"
+                item.title = recording.phase == .paused ? L10n.text("继续录制") : L10n.text("暂停录制")
             case #selector(stopRecording):
                 item.isHidden = !recording.canStop
-                item.title = recording.phase == .countdown ? "取消倒计时" : "停止并保存录制"
+                item.title = recording.phase == .countdown ? L10n.text("取消倒计时") : L10n.text("停止并保存录制")
             default: break
             }
         }
@@ -294,15 +308,15 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
 
-        let editMenuItem = NSMenuItem(title: "编辑", action: nil, keyEquivalent: "")
-        let editMenu = NSMenu(title: "编辑")
-        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenuItem = NSMenuItem(title: L10n.text("编辑"), action: nil, keyEquivalent: "")
+        let editMenu = NSMenu(title: L10n.text("编辑"))
+        editMenu.addItem(withTitle: L10n.text("撤销"), action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: L10n.text("重做"), action: Selector(("redo:")), keyEquivalent: "Z")
         editMenu.addItem(NSMenuItem.separator())
-        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L10n.text("剪切"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L10n.text("拷贝"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.text("粘贴"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L10n.text("全选"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
         NSApp.mainMenu = mainMenu
@@ -360,7 +374,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return
                 }
                 if coordinator.lastError == .cancelled {
-                    showShortcutGuide(message: "已取消截图。点「保存并试截」重新框选，也可以按 Esc 退出引导。")
+                    showShortcutGuide(message: L10n.text("已取消截图。点「保存并试截」重新框选，也可以按 Esc 退出引导。"))
                     return
                 }
             }
@@ -368,7 +382,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             switch coordinator.lastError {
             case .permissionDenied: permissionGuide.show()
             case .busy, .cancelled, nil: break
-            case let .unavailable(message): resultActions.showError(title: "截图失败", message: message)
+            case let .unavailable(message): resultActions.showError(title: L10n.text("截图失败"), message: message)
             }
             return
         }
@@ -428,7 +442,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             do {
                 removed = try await assetStore.prune(since: start, before: cutoff, keeping: active)
             } catch {
-                resultActions.showError(title: "清理截图历史失败", message: error.localizedDescription)
+                resultActions.showError(title: L10n.text("清理截图历史失败"), message: error.localizedDescription)
             }
         }
         resultActions.forgetRemovedSources(removed)
@@ -520,7 +534,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guideStep = .shortcuts
         settingsWindow.show(tab: .hotKeys, above: resultToolbar.previewWindow)
         let model = settingsWindow.viewModel
-        let text = "点「录入」后按下区域截图组合键，也可以沿用当前设置。开始后，单击截取高亮窗口，或拖动框选区域。"
+        let text = L10n.text("点「录入」后按下区域截图组合键，也可以沿用当前设置。开始后，单击截取高亮窗口，或拖动框选区域。")
         guide.show(.shortcuts, target: { [weak self] in
             guard let settings = self?.settingsWindow, settings.viewModel.selectedTab == .hotKeys else { return nil }
             return settings.viewModel.regionPicker ?? settings.window?.contentView
@@ -549,7 +563,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if action == .copy { self?.showMenuGuide() } else { self?.exitGuide() }
         }
         guide.show(.result, target: { [weak self] in self?.resultToolbar.toolbarAnchor },
-            message: "点「复制」或按 ⌘C 复制截图。想翻译图片里的文字，可以先设置翻译服务，再点「翻译」。",
+            message: L10n.text("点「复制」或按 ⌘C 复制截图。想翻译图片里的文字，可以先设置翻译服务，再点「翻译」。"),
             next: { [weak self] in self?.showMenuGuide() },
             translate: { [weak self] in self?.showTranslationGuide() },
             skip: { [weak self] in self?.exitGuide() })
@@ -559,7 +573,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guideStep = .menu
         resultToolbar.onTourAction = nil
         guide.show(.menu, target: { [weak self] in self?.statusItem.button },
-            message: "点这里截图、查看历史或修改设置。各窗口的问号可以重看操作引导，贴图请点右键。",
+            message: L10n.text("点这里截图、查看历史或修改设置。各窗口的问号可以重看操作引导，贴图请点右键。"),
             next: { [weak self] in self?.exitGuide() },
             translate: { [weak self] in self?.showTranslationGuide() },
             skip: { [weak self] in self?.exitGuide() })
@@ -574,8 +588,8 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.showMenuGuide()
         }
         let hint = ConfiguredTranslationService.isAppleTranslationAvailable
-            ? "Apple 翻译需下载语言包。也可选第三方服务，填入密钥后点「测试翻译」，确认后保存。"
-            : "请选择第三方服务并填写密钥。点「测试翻译」发送示例文字，确认后保存。"
+            ? L10n.text("Apple 翻译需下载语言包。也可选第三方服务，填入密钥后点「测试翻译」，确认后保存。")
+            : L10n.text("请选择第三方服务并填写密钥。点「测试翻译」发送示例文字，确认后保存。")
         guide.show(.translation, target: { [weak self] in
             guard let settings = self?.settingsWindow, settings.viewModel.selectedTab == .translation else { return nil }
             return settings.viewModel.providerPicker ?? settings.window?.contentView

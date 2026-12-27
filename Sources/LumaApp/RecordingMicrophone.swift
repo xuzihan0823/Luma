@@ -38,8 +38,8 @@ struct RecordingMicrophone: Identifiable, Equatable {
     @discardableResult
     static func validate(_ id: String?, lookup: (String?) -> String? = inputID) throws -> String {
         guard let current = lookup(id), id == nil || id == current else {
-            throw CaptureError.unavailable(id == nil ? "找不到麦克风，请连接设备或更改录制声音。" :
-                "所选麦克风已断开，请重新连接，或在「设置 → 录制」中选择其他麦克风。")
+            throw CaptureError.unavailable(id == nil ? L10n.text("找不到麦克风，请连接设备或更改录制声音。") :
+                L10n.text("所选麦克风已断开，请重新连接，或在「设置 → 录制」中选择其他麦克风。"))
         }
         return current
     }

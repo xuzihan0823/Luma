@@ -53,7 +53,7 @@ actor DisplayFilterCache<Filter: Sendable> {
     ) async throws -> T {
         let usedCachedEntry = entries[displayID] != nil
         guard let initialEntry = try await entry(for: displayID, forceRefresh: false) else {
-            throw CaptureError.unavailable("没有找到可用显示器。")
+            throw CaptureError.unavailable(L10n.text("没有找到可用显示器。"))
         }
         do {
             return try await operation(initialEntry)
@@ -63,7 +63,7 @@ actor DisplayFilterCache<Filter: Sendable> {
             }
             invalidate()
             guard let refreshedEntry = try await entry(for: displayID, forceRefresh: true) else {
-                throw CaptureError.unavailable("没有找到可用显示器。")
+                throw CaptureError.unavailable(L10n.text("没有找到可用显示器。"))
             }
             return try await operation(refreshedEntry)
         }
@@ -144,7 +144,7 @@ struct ScreenCaptureProvider: CaptureProvider {
             let screenInfo = await currentScreenInfo()
             let screenFrame = screenInfo.frame
             guard screenFrame != .zero else {
-                throw CaptureError.unavailable("没有找到可用显示器。")
+                throw CaptureError.unavailable(L10n.text("没有找到可用显示器。"))
             }
             let visibleFrame = screenInfo.visibleFrame == .zero ? screenFrame : screenInfo.visibleFrame
 
@@ -195,7 +195,7 @@ struct ScreenCaptureProvider: CaptureProvider {
             )
             guard let original = shareableContent.windows.first(where: { $0.windowID == selectedID }),
                   let owner = original.owningApplication?.processID, owner != currentProcessID else {
-                throw CaptureError.unavailable("无法确认所选窗口，请重新选择。")
+                throw CaptureError.unavailable(L10n.text("无法确认所选窗口，请重新选择。"))
             }
             return try await captureSelectedWindow(id: selectedID, owner: owner)
         }
@@ -215,7 +215,7 @@ struct ScreenCaptureProvider: CaptureProvider {
         }
 
         guard mode == .region else {
-            throw CaptureError.unavailable("窗口截图和长截图仍在开发中。")
+            throw CaptureError.unavailable(L10n.text("窗口截图和长截图仍在开发中。"))
         }
 
         let screenFrame = screenInfo.frame == .zero
@@ -235,7 +235,7 @@ struct ScreenCaptureProvider: CaptureProvider {
         let pixelRect = mapper.pixelRect(for: rect)
 
         guard let cropped = captured.image.cropping(to: pixelRect) else {
-            throw CaptureError.unavailable("选区超出屏幕范围。")
+            throw CaptureError.unavailable(L10n.text("选区超出屏幕范围。"))
         }
         let materialized = try materialize(cropped)
         return try makeAsset(image: materialized, mode: mode, scale: captured.scale)
@@ -247,7 +247,7 @@ struct ScreenCaptureProvider: CaptureProvider {
               let window = current.windows.first(where: {
                   $0.windowID == id && $0.isOnScreen && $0.owningApplication?.processID == owner
               }) else {
-            throw CaptureError.unavailable("所选窗口已经关闭或不可见。")
+            throw CaptureError.unavailable(L10n.text("所选窗口已经关闭或不可见。"))
         }
         let captured = try await Self.captureWindow(window)
         try Task.checkCancellation()
@@ -307,7 +307,7 @@ struct ScreenCaptureProvider: CaptureProvider {
         shareableContent: SCShareableContent
     ) async throws -> [CGDirectDisplayID: CGImage] {
         let entries = Self.makeDisplayFilterEntries(from: shareableContent)
-        guard !entries.isEmpty else { throw CaptureError.unavailable("没有找到可用显示器。") }
+        guard !entries.isEmpty else { throw CaptureError.unavailable(L10n.text("没有找到可用显示器。")) }
         return try await withThrowingTaskGroup(of: (CGDirectDisplayID, CGImage).self) { group in
             for (id, entry) in entries {
                 group.addTask {
@@ -329,7 +329,7 @@ struct ScreenCaptureProvider: CaptureProvider {
                 WindowCaptureCandidate(
                     id: $0.windowID,
                     frame: $0.frame,
-                    title: $0.title ?? "未命名窗口",
+                    title: $0.title ?? L10n.text("未命名窗口"),
                     applicationName: $0.owningApplication?.applicationName ?? "",
                     layer: $0.windowLayer
                 )
@@ -342,7 +342,7 @@ struct ScreenCaptureProvider: CaptureProvider {
         guard width >= 1, height >= 1, scale >= 1,
               width <= CGFloat(LongCaptureLimits.maxOutputHeight),
               height <= CGFloat(LongCaptureLimits.heightLimit(width: Int(width))) else {
-            throw CaptureError.unavailable("所选窗口尺寸无效或过大，请调整后重试。")
+            throw CaptureError.unavailable(L10n.text("所选窗口尺寸无效或过大，请调整后重试。"))
         }
         let configuration = SCStreamConfiguration()
         configuration.width = Int(width)
@@ -388,12 +388,12 @@ struct ScreenCaptureProvider: CaptureProvider {
     // capture still needs the full display until the user finishes selecting.
     static func longCaptureConfiguration(size: CGSize, scale: Double, selection: CGRect) throws -> SCStreamConfiguration {
         guard scale.isFinite, scale >= 1 else {
-            throw CaptureError.unavailable("显示器缩放比例无效。")
+            throw CaptureError.unavailable(L10n.text("显示器缩放比例无效。"))
         }
         let pixels = PixelCoordinateMapper(pointSize: size, scale: scale).pixelRect(for: selection)
         guard !pixels.isEmpty, let width = Int(exactly: pixels.width),
               pixels.height <= CGFloat(LongCaptureLimits.heightLimit(width: width)) else {
-            throw CaptureError.unavailable("长截图区域超出范围，请重新选择。")
+            throw CaptureError.unavailable(L10n.text("长截图区域超出范围，请重新选择。"))
         }
         let config = SCStreamConfiguration()
         config.sourceRect = CGRect(x: pixels.minX / scale, y: pixels.minY / scale,
@@ -445,11 +445,11 @@ struct ScreenCaptureProvider: CaptureProvider {
             space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
-            throw CaptureError.unavailable("无法物化选区图像。")
+            throw CaptureError.unavailable(L10n.text("无法物化选区图像。"))
         }
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         guard let result = context.makeImage() else {
-            throw CaptureError.unavailable("无法生成选区图像。")
+            throw CaptureError.unavailable(L10n.text("无法生成选区图像。"))
         }
         return result
     }
@@ -477,7 +477,7 @@ struct ScreenCaptureProvider: CaptureProvider {
                 } else if let image {
                     continuation.resume(returning: image)
                 } else {
-                    continuation.resume(throwing: CaptureError.unavailable("屏幕采集没有返回图像。"))
+                    continuation.resume(throwing: CaptureError.unavailable(L10n.text("屏幕采集没有返回图像。")))
                 }
             }
         }
@@ -488,12 +488,12 @@ struct ScreenCaptureProvider: CaptureProvider {
 
         let url = AssetStore.stagingURL(in: assetDirectory, for: id)
         guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-            throw CaptureError.unavailable("无法创建 PNG 输出。")
+            throw CaptureError.unavailable(L10n.text("无法创建 PNG 输出。"))
         }
         CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else {
             try? FileManager.default.removeItem(at: url)
-            throw CaptureError.unavailable("无法写入 PNG 文件。")
+            throw CaptureError.unavailable(L10n.text("无法写入 PNG 文件。"))
         }
         return url
     }
@@ -523,7 +523,7 @@ actor LongCaptureRegionSampler {
     func captureNext(selection: CGRect) async throws -> (image: CGImage, scale: Double) {
         let (filter, pointSize) = try await resolveFilter()
         guard pointSize == screenSize else {
-            throw CaptureError.unavailable("显示器分辨率已改变，请重新选择。")
+            throw CaptureError.unavailable(L10n.text("显示器分辨率已改变，请重新选择。"))
         }
         let scale = max(1, Double(filter.value.pointPixelScale))
         let config = try ScreenCaptureProvider.longCaptureConfiguration(
@@ -531,7 +531,7 @@ actor LongCaptureRegionSampler {
         )
         let image = try await ScreenCaptureProvider.captureImage(filter: filter.value, configuration: config)
         guard image.width == config.width, image.height == config.height else {
-            throw CaptureError.unavailable("长截图选区尺寸已改变，请重新选择。")
+            throw CaptureError.unavailable(L10n.text("长截图选区尺寸已改变，请重新选择。"))
         }
         if LongCaptureProcessor.isBGRA(image) { return (image, scale) }
         return (try ScreenCaptureProvider.materialize(image), scale)
@@ -542,7 +542,7 @@ actor LongCaptureRegionSampler {
             return (cachedFilter, cachedPointSize)
         }
         guard let entry = try await filterCache.entry(for: displayID), entry.displayID == displayID else {
-            throw CaptureError.unavailable("显示器已经断开。")
+            throw CaptureError.unavailable(L10n.text("显示器已经断开。"))
         }
         cachedFilter = entry.filter
         cachedPointSize = entry.pointSize

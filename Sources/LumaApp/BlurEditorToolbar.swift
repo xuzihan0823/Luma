@@ -17,13 +17,13 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         self.viewModel = viewModel
         super.init()
 
-        tools.label = "绘制工具"
+        tools.label = L10n.text("绘制工具")
         let picker = NSHostingView(rootView: RedactionToolPicker(viewModel: viewModel))
         tools.view = picker
         viewModel.guide.attach(.tools, to: picker)
         tools.autovalidates = false
 
-        style.label = "遮蔽样式"
+        style.label = L10n.text("遮蔽样式")
         popup.title = viewModel.styleKind.title
         popup.bezelStyle = .texturedRounded
         popup.image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?
@@ -31,7 +31,7 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         popup.imagePosition = .imageTrailing
         stylePopover.behavior = .transient
         popup.setAccessibilityLabel(style.label)
-        popup.toolTip = "选择遮蔽样式"
+        popup.toolTip = L10n.text("选择遮蔽样式")
         popup.target = self
         popup.action = #selector(toggleStyleMenu)
         popup.wantsLayer = true
@@ -44,7 +44,7 @@ final class BlurEditorToolbar: NSObject, NSToolbarDelegate {
         viewModel.guide.attach(.style, to: popup)
         style.autovalidates = false
 
-        parameters.label = "遮蔽参数"
+        parameters.label = L10n.text("遮蔽参数")
         let host = NSHostingView(rootView: BlurEditorParameters(viewModel: viewModel))
         host.sizingOptions = []
         let width = host.widthAnchor.constraint(equalToConstant: 160)
@@ -277,7 +277,7 @@ struct RedactionToolPicker: View {
         .frame(height: 36)
         .disabled(viewModel.isExporting)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("绘制工具")
+        .accessibilityLabel(L10n.text("绘制工具"))
     }
 
     @ViewBuilder private var selection: some View {
@@ -308,7 +308,7 @@ private struct BlurEditorParameters: View {
         HStack(spacing: 4) {
             ZStack {
                 if viewModel.styleKind == .solid {
-                    Picker("填充颜色", selection: Binding(
+                    Picker(L10n.text("填充颜色"), selection: Binding(
                         get: { viewModel.solidFill },
                         set: { viewModel.selectSolidFill($0) }
                     )) {
@@ -328,10 +328,10 @@ private struct BlurEditorParameters: View {
                             in: 0.05...1.0,
                             onEditingChanged: { viewModel.handleIntensityEditingChanged($0) }
                         )
-                        .accessibilityLabel("遮蔽强度")
+                        .accessibilityLabel(L10n.text("遮蔽强度"))
                     }
                     .padding(.horizontal, 8)
-                    .help("遮蔽强度 · 向右增强打码效果，不影响智能识别")
+                    .help(L10n.text("遮蔽强度 · 向右增强打码效果，不影响智能识别"))
                     .guideTarget(.intensity, in: viewModel.guide)
                     .transition(parameterTransition)
                 }
@@ -345,10 +345,10 @@ private struct BlurEditorParameters: View {
                         value: Binding(get: { viewModel.brushWidth }, set: { viewModel.updateBrushWidth($0) }),
                         in: 0.008...0.08
                     )
-                    .accessibilityLabel("画笔粗细")
+                    .accessibilityLabel(L10n.text("画笔粗细"))
                 }
                 .padding(.trailing, 8)
-                .help("画笔粗细")
+                .help(L10n.text("画笔粗细"))
                 .frame(width: 110)
                 .guideTarget(.brushWidth, in: viewModel.guide)
                 .transition(.opacity)
@@ -370,10 +370,10 @@ private struct BlurEditorParameters: View {
 private extension SolidRedactionFill {
     var displayName: String {
         switch self {
-        case .black: return "深黑遮蔽"
-        case .white: return "纯白遮蔽"
-        case .gray: return "浅灰遮蔽"
-        case .autoBackground: return "自动吸取背景色"
+        case .black: return L10n.text("深黑遮蔽")
+        case .white: return L10n.text("纯白遮蔽")
+        case .gray: return L10n.text("浅灰遮蔽")
+        case .autoBackground: return L10n.text("自动吸取背景色")
         }
     }
 

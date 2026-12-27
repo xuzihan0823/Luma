@@ -1,3 +1,4 @@
+import LumaCore
 import AppKit
 import SwiftUI
 
@@ -21,7 +22,11 @@ final class HistoryRetention: ObservableObject {
     }
 
     static func label(_ days: Int) -> String {
-        days == 0 ? "永久保留" : "\(days) 天"
+        switch days {
+        case 0: L10n.text("永久保留")
+        case 1: L10n.text("1 天")
+        default: L10n.text("\(days) 天")
+        }
     }
 
     func select(_ newDays: Int) {
@@ -36,10 +41,10 @@ final class HistoryRetention: ObservableObject {
 
     private static func confirmShortening(_ days: Int) -> Bool {
         let alert = NSAlert()
-        alert.messageText = "将新截图保留时间缩短到 \(days) 天？"
-        alert.informativeText = "启用历史管理后创建、已超过期限的截图将被永久清理。正在预览、编辑或贴图的截图会等到关闭后再清理。旧版截图和另存的文件不受影响。"
-        alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "缩短并清理").hasDestructiveAction = true
+        alert.messageText = L10n.text("将新截图保留时间缩短到 \(label(days))？")
+        alert.informativeText = L10n.text("启用历史管理后创建、已超过期限的截图将被永久清理。正在预览、编辑或贴图的截图会等到关闭后再清理。旧版截图和另存的文件不受影响。")
+        alert.addButton(withTitle: L10n.text("取消"))
+        alert.addButton(withTitle: L10n.text("缩短并清理")).hasDestructiveAction = true
         return alert.runModal() == .alertSecondButtonReturn
     }
 }
@@ -50,7 +55,7 @@ struct HistoryRetentionSection: View {
     var body: some View {
         Section {
             HStack {
-                Text("新截图保留时间")
+                Text(L10n.text("新截图保留时间"))
                 Spacer()
                 if #available(macOS 26.0, *) {
                     durationMenu
@@ -63,18 +68,18 @@ struct HistoryRetentionSection: View {
                 }
             }
         } header: {
-            Text("截图历史")
+            Text(L10n.text("截图历史"))
         } footer: {
             Text(retention.days == 0
-                 ? "不自动清理截图历史。另存的文件不受影响。"
-                 : "到期后自动清理历史中的截图，包括打码前的原图。正在使用的截图和另存的文件会保留。")
+                 ? L10n.text("不自动清理截图历史。另存的文件不受影响。")
+                 : L10n.text("到期后自动清理历史中的截图，包括打码前的原图。正在使用的截图和另存的文件会保留。"))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private var durationMenu: some View {
         Menu {
-            Picker("新截图保留时间", selection: Binding(get: { retention.days }, set: retention.select)) {
+            Picker(L10n.text("新截图保留时间"), selection: Binding(get: { retention.days }, set: retention.select)) {
                 ForEach(HistoryRetention.options, id: \.self) { days in
                     Text(HistoryRetention.label(days)).tag(days)
                 }
@@ -88,7 +93,7 @@ struct HistoryRetentionSection: View {
         }
         .menuStyle(.button)
         .menuIndicator(.hidden)
-        .accessibilityLabel("新截图保留时间")
+        .accessibilityLabel(L10n.text("新截图保留时间"))
         .accessibilityValue(HistoryRetention.label(retention.days))
     }
 }

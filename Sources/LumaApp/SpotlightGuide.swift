@@ -1,3 +1,4 @@
+import LumaCore
 import AppKit
 import SwiftUI
 
@@ -54,13 +55,13 @@ struct GuideCard: View {
 
     private var labels: (String, String, String, String) {
         switch step {
-        case .shortcuts: ("1 / 4", "command", "选一个顺手的快捷键", "保存并试截")
-        case .selecting: ("2 / 4", "viewfinder", "拖动鼠标，框选屏幕内容", "")
-        case .result: ("3 / 4", "checkmark.circle", "第一张截图完成了", "下一步")
-        case .menu: ("4 / 4", "menubar.rectangle", "从菜单栏找到 Luma", "完成")
-        case .translation: ("可选", "globe", "选择翻译服务", "开始配置")
+        case .shortcuts: ("1 / 4", "command", L10n.text("选一个顺手的快捷键"), L10n.text("保存并试截"))
+        case .selecting: ("2 / 4", "viewfinder", L10n.text("拖动鼠标，框选屏幕内容"), "")
+        case .result: ("3 / 4", "checkmark.circle", L10n.text("第一张截图完成了"), L10n.text("下一步"))
+        case .menu: ("4 / 4", "menubar.rectangle", L10n.text("从菜单栏找到 Luma"), L10n.text("完成"))
+        case .translation: (L10n.text("可选"), "globe", L10n.text("选择翻译服务"), L10n.text("开始配置"))
         case let .feature(title, number, total):
-            ("\(number) / \(total)", "lightbulb", title, number == total ? "完成" : "下一步")
+            ("\(number) / \(total)", "lightbulb", title, number == total ? L10n.text("完成") : L10n.text("下一步"))
         }
     }
 
@@ -74,14 +75,14 @@ struct GuideCard: View {
             }
             Text(message).font(.system(size: 13)).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
-                Button("跳过引导", action: skip).buttonStyle(.plain).foregroundStyle(.secondary)
+                Button(L10n.text("跳过引导"), action: skip).buttonStyle(.plain).foregroundStyle(.secondary)
                 Spacer()
                 if let previous {
-                    Button("上一步", action: previous)
+                    Button(L10n.text("上一步"), action: previous)
                         .modifier(SettingsGlassButtonModifier(prominent: false))
                 }
                 if step == .result || step == .menu {
-                    Button("设置翻译", action: translate)
+                    Button(L10n.text("设置翻译"), action: translate)
                         .modifier(SettingsGlassButtonModifier(prominent: false))
                 }
                 Button(labels.3, action: next)

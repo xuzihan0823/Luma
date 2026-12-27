@@ -6,6 +6,14 @@ import Combine
 
 enum RecordingMode: String, CaseIterable {
     case display = "全屏", window = "窗口", region = "区域"
+
+    var title: String {
+        switch self {
+        case .display: L10n.text("全屏")
+        case .window: L10n.text("窗口")
+        case .region: L10n.text("区域")
+        }
+    }
     var icon: String {
         switch self {
         case .display: "display"
@@ -31,12 +39,12 @@ enum RecordingTarget {
             let candidates = ScreenCaptureProvider.windowCandidates(content)
             let id = try await WindowSelectionOverlayController.select(candidates: candidates)
             guard let owner = content.windows.first(where: { $0.windowID == id })?.owningApplication else {
-                throw CaptureError.unavailable("所选窗口已关闭。")
+                throw CaptureError.unavailable(L10n.text("所选窗口已关闭。"))
             }
             return .window(id, owner.processID)
         }
         guard let screen = NSScreen.screens.first(where: { $0.recordingID == displayID }) else {
-            throw CaptureError.unavailable("显示器已断开，请重新选择。")
+            throw CaptureError.unavailable(L10n.text("显示器已断开，请重新选择。"))
         }
         let frame = screen.frame
         let rect = mode == .region ? try await SelectionOverlayController.select(screenFrame: frame) : nil
@@ -48,12 +56,12 @@ enum RecordingTarget {
         let bounds = CGRect(origin: .zero, size: size)
         let region = selection ?? bounds
         guard bounds.contains(region), !region.isEmpty, scale >= 1, scale.isFinite else {
-            throw CaptureError.unavailable("录制区域超出屏幕范围。")
+            throw CaptureError.unavailable(L10n.text("录制区域超出屏幕范围。"))
         }
         let pixels = PixelCoordinateMapper(pointSize: size, scale: scale).pixelRect(for: region)
         guard pixels.width >= 2, pixels.height >= 2, pixels.width <= 8192, pixels.height <= 8192,
               pixels.width * pixels.height <= 33_554_432 else {
-            throw CaptureError.unavailable("画面太小或太大，请调整录制范围。")
+            throw CaptureError.unavailable(L10n.text("画面太小或太大，请调整录制范围。"))
         }
         let width = Int(pixels.width) & ~1
         let height = Int(pixels.height) & ~1
@@ -72,7 +80,7 @@ enum RecordingTarget {
             guard let window = content.windows.first(where: {
                 $0.windowID == id && $0.isOnScreen && $0.owningApplication?.processID == owner
             }), owner != ProcessInfo.processInfo.processIdentifier else {
-                throw CaptureError.unavailable("所选窗口已关闭或不可见。")
+                throw CaptureError.unavailable(L10n.text("所选窗口已关闭或不可见。"))
             }
             filter = SCContentFilter(desktopIndependentWindow: window)
             config.ignoreShadowsSingleWindow = true
@@ -82,7 +90,7 @@ enum RecordingTarget {
         case let .display(id, size, region):
             guard let display = content.displays.first(where: { $0.displayID == id }),
                   NSScreen.screens.contains(where: { $0.recordingID == id && $0.frame.size == size }) else {
-                throw CaptureError.unavailable("显示器已断开或分辨率已改变。")
+                throw CaptureError.unavailable(L10n.text("显示器已断开或分辨率已改变。"))
             }
             // A snapshot of existing windows can't exclude a HUD created later.
             let pid = ProcessInfo.processInfo.processIdentifier
@@ -92,7 +100,7 @@ enum RecordingTarget {
                       let app = try await SCShareableContent.currentProcess.applications.first(where: { $0.processID == pid }) {
                 filter = SCContentFilter(display: display, excludingApplications: [app], exceptingWindows: [])
             } else {
-                throw CaptureError.unavailable("无法排除 Luma 的控制窗口，请重新开始录制。")
+                throw CaptureError.unavailable(L10n.text("无法排除 Luma 的控制窗口，请重新开始录制。"))
             }
             selection = region
         }
@@ -119,14 +127,14 @@ private actor LegacyMicrophone {
     private var session: AVCaptureSession?
     func start(id: String, writer: RecordingWriter) throws {
         guard let device = RecordingMicrophone.device(id) else {
-            throw CaptureError.unavailable("找不到麦克风。")
+            throw CaptureError.unavailable(L10n.text("找不到麦克风。"))
         }
         let session = AVCaptureSession()
         let input = try AVCaptureDeviceInput(device: device)
         let output = AVCaptureAudioDataOutput()
-        guard session.canAddInput(input) else { throw CaptureError.unavailable("无法使用麦克风。") }
+        guard session.canAddInput(input) else { throw CaptureError.unavailable(L10n.text("无法使用麦克风。")) }
         session.addInput(input)
-        guard session.canAddOutput(output) else { throw CaptureError.unavailable("无法读取麦克风。") }
+        guard session.canAddOutput(output) else { throw CaptureError.unavailable(L10n.text("无法读取麦克风。")) }
         output.setSampleBufferDelegate(writer, queue: writer.queue)
         session.addOutput(output)
         session.startRunning()
@@ -172,7 +180,7 @@ final class RecordingSession: NSObject, SCStreamDelegate {
         if let prepared { pair = prepared } else { pair = try await target.prepare(options) }
         let (filter, config) = pair
         guard size == CGSize(width: config.width, height: config.height) else {
-            throw CaptureError.unavailable("画面尺寸变化，已结束本次录制。")
+            throw CaptureError.unavailable(L10n.text("画面尺寸变化，已结束本次录制。"))
         }
         // Recheck device availability after selection and countdown.
         let activeInput = try options.microphoneInput(required: prepared != nil)

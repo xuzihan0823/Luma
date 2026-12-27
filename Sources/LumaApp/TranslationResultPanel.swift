@@ -37,7 +37,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
     private lazy var targetControl = popupControl(targetPopup)
     private let copyButton = NSButton()
     private let translateButton = NSButton()
-    private lazy var modes = NSSegmentedControl(labels: ["翻译", "双语对照", "原图覆盖"],
+    private lazy var modes = NSSegmentedControl(labels: [L10n.text("翻译"), L10n.text("双语对照"), L10n.text("原图覆盖")],
                                                 trackingMode: .selectOne, target: self, action: #selector(switchMode))
     private var labels: [TranslationImageSource.Label]?
     var displayedTranslation: String { resultView.string }
@@ -70,7 +70,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         refreshTranslationSettings(resetTargetLanguage: true)
         preparationSettings = TranslationSettings.load(from: translationDefaults)
         progress.startAnimation(nil)
-        setStatus("正在提取截图文字…")
+        setStatus(L10n.text("正在提取截图文字…"))
         present(panel)
     }
 
@@ -93,7 +93,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         refreshTranslationSettings(resetTargetLanguage: true)
         present(panel)
         if changed {
-            setStatus("翻译设置已更改，请确认服务后点「翻译」。")
+            setStatus(L10n.text("翻译设置已更改，请确认服务后点「翻译」。"))
         } else if autoTranslate && translateButton.isEnabled {
             translateText()
         }
@@ -119,7 +119,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         let hadImage = imageSource != nil
         imageSource = nil
         invalidateTranslation()
-        if hadImage { setStatus("原文已编辑，本次仅提供文本和双语对照。") }
+        if hadImage { setStatus(L10n.text("原文已编辑，本次仅提供文本和双语对照。")) }
     }
 
     @objc func invalidateTranslation() {
@@ -138,21 +138,21 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         modes.setEnabled(false, forSegment: 2)
         switchMode()
         bilingualView.string = ""
-        resultView.string = isPreparingSource ? "等待提取文字后开始翻译…" : "点击「翻译」获取结果。"
+        resultView.string = isPreparingSource ? L10n.text("等待提取文字后开始翻译…") : L10n.text("点击「翻译」获取结果。")
         copyButton.isEnabled = false
-        translateButton.title = "翻译"
+        translateButton.title = L10n.text("翻译")
         translateButton.isEnabled = !isPreparingSource && !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         providerPopup.isEnabled = !isPreparingSource
         targetPopup.isEnabled = !isPreparingSource
         modelPopup.isEnabled = !isPreparingSource
-        setStatus(isPreparingSource ? "正在提取截图文字…" : "可编辑原文后重新翻译")
+        setStatus(isPreparingSource ? L10n.text("正在提取截图文字…") : L10n.text("可编辑原文后重新翻译"))
         modelControl.isHidden = selectedProvider != .openAICompatible
         guard !isPreparingSource else { return }
         if selectedProvider == .apple && !ConfiguredTranslationService.isAppleTranslationAvailable && translationService == nil {
-            setStatus("Apple 系统翻译需要 macOS 26 或更高版本，请切换服务。")
+            setStatus(L10n.text("Apple 系统翻译需要 macOS 26 或更高版本，请切换服务。"))
             translateButton.isEnabled = false
         } else if selectedProvider == .openAICompatible && modelPopup.numberOfItems == 0 {
-            setStatus("请在「翻译设置」中添加模型。")
+            setStatus(L10n.text("请在「翻译设置」中添加模型。"))
             translateButton.isEnabled = false
         }
     }
@@ -160,7 +160,9 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
     func refreshTranslationSettings(resetTargetLanguage: Bool = false) {
         preparationSettings = nil
         let settings = TranslationSettings.load(from: translationDefaults)
-        providerPopup.selectItem(withTitle: settings.provider.displayName)
+        if let index = TranslationProviderKind.allCases.firstIndex(of: settings.provider) {
+            providerPopup.selectItem(at: index)
+        }
         // Keep the selected model when switching away from OpenAI and back in this panel.
         modelPopup.removeAllItems()
         let key = try? OpenAICompatibleTranslationService.modelListKey(for: settings.openAIBaseURL)
@@ -185,7 +187,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
     @objc private func changeTranslationOption(_ popup: NSPopUpButton) {
         invalidateTranslation()
         if popup === providerPopup, translateButton.isEnabled, let selectedProvider {
-            setStatus("已切换到\(selectedProvider.displayName)，点「翻译」开始。")
+            setStatus(L10n.text("已切换到\(selectedProvider.displayName)，点「翻译」开始。"))
         }
         animatePopup(popup, opening: false)
     }
@@ -250,21 +252,21 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         if overlay.isHidden { overlay.releaseWhenHidden() }
         if index == 2, let imageSource, let labels {
             overlay.show(imageSource, labels: labels)
-            setStatus("双指缩放查看覆盖效果，完整译文见双语对照。")
+            setStatus(L10n.text("双指缩放查看覆盖效果，完整译文见双语对照。"))
         } else if !translatedText.isEmpty {
             setStatus(completionStatus)
         }
     }
 
     private var completionStatus: String {
-        if imageSource != nil && !canShowOverlay { return "译文与原图行数不匹配，请查看双语对照。" }
-        return "翻译完成 · 原文 \(sourceText.count) 字"
+        if imageSource != nil && !canShowOverlay { return L10n.text("译文与原图行数不匹配，请查看双语对照。") }
+        return L10n.text("翻译完成 · 原文 \(sourceText.count) 字")
     }
 
     @objc private func toggleTranslation() {
         if translationTask != nil {
             invalidateTranslation()
-            setStatus("已停止翻译")
+            setStatus(L10n.text("已停止翻译"))
         } else {
             translateText()
         }
@@ -297,8 +299,8 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         let id = translationSequence.begin()
         resultView.string = ""
         progress.startAnimation(nil)
-        translateButton.title = "停止"
-        setStatus("正在分段…")
+        translateButton.title = L10n.text("停止")
+        setStatus(L10n.text("正在分段…"))
         translationTask = Task { [weak self] in
             var completed = ""
             var position = 0
@@ -309,7 +311,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
                     try Task.checkCancellation()
                     guard let self, self.translationSequence.isCurrent(id) else { return }
                     position = i + 1
-                    self.setStatus("正在翻译 · \(position) / \(batches.count)")
+                    self.setStatus(L10n.text("正在翻译 · \(position) / \(batches.count)"))
                     let request = TranslationRequest(sourceText: batch.text, sourceLanguage: sourceLanguage,
                                                      targetLanguage: settings.targetLanguage.rawValue)
                     let offset = self.resultView.textStorage?.length ?? 0
@@ -321,7 +323,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
                     guard self.translationSequence.isCurrent(id) else { return }
                     let text = result.translatedText
                     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        throw TranslationError.failed("服务返回了空译文。")
+                        throw TranslationError.failed(L10n.text("服务返回了空译文。"))
                     }
                     completed += batch.separator + text
                     // Replace only this batch's live preview, including trimmed edges.
@@ -346,13 +348,13 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
                 } else if position == 0 {
                     self.setStatus(error.localizedDescription, error: true)
                 } else {
-                    self.setStatus("第 \(position) 段失败 · 译文不完整", error: true)
-                    self.appendOutput("\n翻译失败：\(error.localizedDescription)")
+                    self.setStatus(L10n.text("第 \(position) 段失败 · 译文不完整"), error: true)
+                    self.appendOutput(L10n.text("\n翻译失败：\(error.localizedDescription)"))
                 }
             }
             guard let self, self.translationSequence.isCurrent(id) else { return }
             self.progress.stopAnimation(nil)
-            self.translateButton.title = "翻译"
+            self.translateButton.title = L10n.text("翻译")
             self.translationTask = nil
         }
     }
@@ -363,11 +365,11 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
             languagePackRow.addArrangedSubview(host)
             host.widthAnchor.constraint(equalTo: languagePackRow.widthAnchor).isActive = true
             languagePackRow.isHidden = false
-            resultView.string = "语言包就绪后，点「翻译」继续。"
-            setStatus("Apple 本机翻译")
+            resultView.string = L10n.text("语言包就绪后，点「翻译」继续。")
+            setStatus(L10n.text("Apple 本机翻译"))
         } else {
             resultView.string = issue.localizedDescription
-            setStatus("请切换目标语言或翻译服务。", error: true)
+            setStatus(L10n.text("请切换目标语言或翻译服务。"), error: true)
         }
     }
 
@@ -427,7 +429,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         let frame = NSRect(x: 0, y: 0, width: 710, height: 570)
         let window = NSPanel(contentRect: frame, styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
                              backing: .buffered, defer: false)
-        window.title = "Luma 翻译"
+        window.title = L10n.text("Luma 翻译")
         window.delegate = self
         window.minSize = CGSize(width: 560, height: 420)
         let root = NSView(frame: frame)
@@ -457,8 +459,8 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
             return row
         }
         modes.selectedSegment = 0
-        modes.setAccessibilityLabel("翻译视图")
-        modes.setToolTip("截图翻译完成且原文可定位时可用", forSegment: 2)
+        modes.setAccessibilityLabel(L10n.text("翻译视图"))
+        modes.setToolTip(L10n.text("截图翻译完成且原文可定位时可用"), forSegment: 2)
         providerPopup.addItems(withTitles: TranslationProviderKind.allCases.map(\.displayName))
         providerPopup.autoenablesItems = false
         if !ConfiguredTranslationService.isAppleTranslationAvailable {
@@ -471,18 +473,18 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
             NotificationCenter.default.addObserver(self, selector: #selector(popupWillOpen(_:)),
                                                    name: NSPopUpButton.willPopUpNotification, object: popup)
         }
-        providerPopup.setAccessibilityLabel("本次翻译服务")
-        providerPopup.toolTip = "仅切换本次翻译服务，不改变默认设置"
+        providerPopup.setAccessibilityLabel(L10n.text("本次翻译服务"))
+        providerPopup.toolTip = L10n.text("仅切换本次翻译服务，不改变默认设置")
         modelPopup.cell?.lineBreakMode = .byTruncatingMiddle
         modelPopup.target = self
         modelPopup.action = #selector(invalidateTranslation)
-        modelPopup.setAccessibilityLabel("本次翻译模型")
-        modelPopup.toolTip = "切换本次翻译模型，不改变设置中的默认模型"
+        modelPopup.setAccessibilityLabel(L10n.text("本次翻译模型"))
+        modelPopup.toolTip = L10n.text("切换本次翻译模型，不改变设置中的默认模型")
         modelPopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         modelPopup.widthAnchor.constraint(lessThanOrEqualToConstant: 250).isActive = true
         targetPopup.addItems(withTitles: TranslationLanguage.targetLanguages.map(\.displayName))
-        targetPopup.setAccessibilityLabel("目标语言")
-        let settings = NSButton(title: "翻译设置…", target: self, action: #selector(openTranslationSettings))
+        targetPopup.setAccessibilityLabel(L10n.text("目标语言"))
+        let settings = NSButton(title: L10n.text("翻译设置…"), target: self, action: #selector(openTranslationSettings))
         if #available(macOS 26, *) {
             for button in [settings, copyButton, translateButton] {
                 button.bezelStyle = .glass
@@ -493,7 +495,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
             translateButton.tintProminence = .primary
         }
         let service = row([providerControl, modelControl, spacer(),
-                           NSTextField(labelWithString: "译为"), targetControl, settings])
+                           NSTextField(labelWithString: L10n.text("译为")), targetControl, settings])
         guide.attach(.provider, to: service)
 
         let body = NSView(frame: NSRect(x: 0, y: 0, width: 660, height: 400))
@@ -506,11 +508,11 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         configure(result, resultView)
         configure(bilingualScroll, bilingualView)
         sourceTextView.delegate = self
-        sourceTextView.setAccessibilityLabel("可编辑原文")
-        resultView.setAccessibilityLabel("译文")
-        bilingualView.setAccessibilityLabel("原文与译文对照")
+        sourceTextView.setAccessibilityLabel(L10n.text("可编辑原文"))
+        resultView.setAccessibilityLabel(L10n.text("译文"))
+        bilingualView.setAccessibilityLabel(L10n.text("原文与译文对照"))
         guide.attach(.source, to: source)
-        for (name, scroll) in [("原文", source), ("译文", result)] {
+        for (name, scroll) in [(L10n.text("原文"), source), (L10n.text("译文"), result)] {
             let label = NSTextField(labelWithString: name)
             label.font = .systemFont(ofSize: 12, weight: .semibold)
             label.textColor = .secondaryLabelColor
@@ -527,7 +529,7 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         overlay.onFailure = { [weak self] in
             self?.modes.selectedSegment = 1
             self?.switchMode()
-            self?.setStatus("无法打开截图，请查看双语对照。", error: true)
+            self?.setStatus(L10n.text("无法打开截图，请查看双语对照。"), error: true)
         }
         progress.style = .spinning
         progress.controlSize = .small
@@ -535,17 +537,17 @@ final class TranslationResultPanelController: NSObject, NSWindowDelegate, NSText
         statusLabel.font = .systemFont(ofSize: 12)
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        copyButton.title = "复制译文"
+        copyButton.title = L10n.text("复制译文")
         copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
         copyButton.imagePosition = .imageLeading
         copyButton.target = self
         copyButton.action = #selector(copyTranslation)
-        translateButton.title = "翻译"
+        translateButton.title = L10n.text("翻译")
         translateButton.target = self
         translateButton.action = #selector(toggleTranslation)
         translateButton.keyEquivalent = "\r"
         translateButton.keyEquivalentModifierMask = [.command]
-        translateButton.toolTip = "翻译或停止 (⌘↩)"
+        translateButton.toolTip = L10n.text("翻译或停止 (⌘↩)")
         let actions = row([progress, statusLabel, spacer(), copyButton, translateButton])
         guide.attach(.actions, to: actions)
         languagePackRow.isHidden = true
@@ -631,10 +633,10 @@ extension TranslationResultPanelController: NSToolbarDelegate {
         item.autovalidates = false
         switch identifier {
         case Self.modeID:
-            item.label = "翻译视图"
+            item.label = L10n.text("翻译视图")
             item.view = modes
         case Self.helpID:
-            item.label = "重看使用引导"
+            item.label = L10n.text("重看使用引导")
             item.toolTip = item.label
             item.image = NSImage(systemSymbolName: "questionmark", accessibilityDescription: item.label)
             item.target = guide

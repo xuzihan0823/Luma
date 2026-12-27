@@ -20,7 +20,7 @@ public struct SwiftOverlapEngine: LongCaptureEngine {
 
     public func findOverlap(previous: Data, current: Data) throws -> OverlapDecision {
         guard !previous.isEmpty, !current.isEmpty else {
-            throw CaptureError.unavailable("长截图输入为空。")
+            throw CaptureError.unavailable(L10n.text("长截图输入为空。"))
         }
 
         // Placeholder contract. The real baseline will inspect a downsampled luma strip.

@@ -64,7 +64,7 @@ final class RecordingCoordinator: ObservableObject {
         if setup?.isVisible != true {
             displayID = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }?.recordingID
                 ?? CGMainDisplayID()
-            setup = GlassPanelWindow(title: "屏幕录制", initialSize: RecordingSetup.size,
+            setup = GlassPanelWindow(title: L10n.text("屏幕录制"), initialSize: RecordingSetup.size,
                                      rootView: RecordingSetup(model: self))
             setup?.level = .floating
         }
@@ -93,7 +93,7 @@ final class RecordingCoordinator: ObservableObject {
         view.autoresizingMask = [.width, .height]
         panel.installGlassContent(view)
         if #available(macOS 26, *) { (panel.contentView as? NSGlassEffectView)?.cornerRadius = size.height / 2 }
-        panel.title = "录制控制条"
+        panel.title = L10n.text("录制控制条")
         panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -126,16 +126,16 @@ final class RecordingCoordinator: ObservableObject {
                 }).value {
                     let alert = NSAlert()
                     alert.alertStyle = .warning
-                    alert.messageText = "录屏保存位置的可用空间不足 1 GB"
-                    alert.informativeText = "仅剩 " + ByteCountFormatter.string(fromByteCount: remaining, countStyle: .file)
-                        + "。空间耗尽可能导致录制中断。建议先释放空间或更换保存位置。"
-                    alert.addButton(withTitle: "取消")
-                    alert.addButton(withTitle: "仍然录制")
+                    alert.messageText = L10n.text("录屏保存位置的可用空间不足 1 GB")
+                    alert.informativeText = L10n.text("仅剩 ") + ByteCountFormatter.string(fromByteCount: remaining, countStyle: .file)
+                        + L10n.text("。空间耗尽可能导致录制中断。建议先释放空间或更换保存位置。")
+                    alert.addButton(withTitle: L10n.text("取消"))
+                    alert.addButton(withTitle: L10n.text("仍然录制"))
                     guard alert.runModal() == .alertSecondButtonReturn else { throw CaptureError.cancelled }
                 }
                 if options.sound.micEnabled {
                     guard await AVCaptureDevice.requestAccess(for: .audio) else {
-                        throw CaptureError.unavailable("请在「系统设置 → 隐私与安全性 → 麦克风」允许 Luma 访问麦克风，或选择静音、系统声音。")
+                        throw CaptureError.unavailable(L10n.text("请在「系统设置 → 隐私与安全性 → 麦克风」允许 Luma 访问麦克风，或选择静音、系统声音。"))
                     }
                     try RecordingMicrophone.validate(options.microphoneID)
                 }
@@ -186,7 +186,7 @@ final class RecordingCoordinator: ObservableObject {
             while !Task.isCancelled {
                 let low = await Task.detached(priority: .utility) { RecordingDiskSpace.lowCapacity(at: folder) }.value
                 guard !Task.isCancelled, self?.session === current else { return }
-                let warning = low.map { "磁盘仅剩 " + ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+                let warning = low.map { L10n.text("磁盘仅剩 ") + ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
                 if warning != self?.diskWarning {
                     if warning != nil, self?.diskWarning == nil { self?.hud?.orderFrontRegardless() }
                     self?.diskWarning = warning
@@ -241,7 +241,7 @@ final class RecordingCoordinator: ObservableObject {
     func displayChanged() {
         guard let session, case let .display(id, size, _) = session.target,
               !NSScreen.screens.contains(where: { $0.recordingID == id && $0.frame.size == size }) else { return }
-        issue = "显示器已断开或分辨率已改变。"
+        issue = L10n.text("显示器已断开或分辨率已改变。")
         stop()
     }
 
@@ -277,12 +277,12 @@ final class RecordingCoordinator: ObservableObject {
                 let reveal = !quitting
                 reset()
                 if reveal { NSWorkspace.shared.activateFileViewerSelecting([file.destination]) }
-                if let error { report("录制已中断，已保存可用部分。\n\(error)") }
+                if let error { report(L10n.text("录制已中断，已保存可用部分。\n\(error)")) }
             } catch {
                 let url = current.file.temporary
                 let exists = FileManager.default.fileExists(atPath: url.path)
                 if !exists { settings.setPending(url, false) }
-                let recovery = exists ? "\n临时文件保留在 \(url.path)\n可从菜单栏选择「恢复未完成的录屏…」。" : ""
+                let recovery = exists ? L10n.text("\n临时文件保留在 \(url.path)\n可从菜单栏选择「恢复未完成的录屏…」。") : ""
                 let reason = issue ?? error.localizedDescription
                 if quitting {
                     quitting = false

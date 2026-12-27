@@ -15,7 +15,7 @@ let package = Package(
         .executable(name: "Luma", targets: ["LumaApp"])
     ],
     targets: [
-        .target(name: "LumaCore"),
+        .target(name: "LumaCore", resources: [.copy("Localization")]),
         .target(
             name: "CShotStitch",
             linkerSettings: [.unsafeFlags([stitchLibrary])]

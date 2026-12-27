@@ -92,10 +92,10 @@ private actor StitchSession {
         maxLength = LongCaptureLimits.heightLimit(width: horizontal ? height : width)
         guard width > 0, height > 0, height <= LongCaptureLimits.heightLimit(width: width),
               (horizontal ? width : height) <= maxLength else {
-            throw CaptureError.unavailable("当前选区超出长截图内存限制，请缩小选区。")
+            throw CaptureError.unavailable(L10n.text("当前选区超出长截图内存限制，请缩小选区。"))
         }
         guard let pointer = luma_stitch_create(Int32(width), Int32(height), Int32(maxLength), horizontal) else {
-            throw CaptureError.unavailable("无法初始化拼接，请扩大滚动选区。")
+            throw CaptureError.unavailable(L10n.text("无法初始化拼接，请扩大滚动选区。"))
         }
         handle = Handle(pointer)
     }
@@ -109,14 +109,14 @@ private actor StitchSession {
               image.bitsPerComponent == 8, image.bitsPerPixel == 32,
               bgra || rgba,
               let bytes = image.dataProvider?.data, let source = CFDataGetBytePtr(bytes) else {
-            throw CaptureError.unavailable("长截图帧无效或尺寸已变化，请重置。")
+            throw CaptureError.unavailable(L10n.text("长截图帧无效或尺寸已变化，请重置。"))
         }
         nextGeneration += 1
         var step = LumaStep()
         let ok = luma_stitch_push(handle.pointer, previous?.generation ?? 0, nextGeneration,
                                   source, CFDataGetLength(bytes), image.bytesPerRow, bgra, &step)
         withExtendedLifetime(bytes) {}
-        guard ok else { throw CaptureError.unavailable("无法拼接当前画面，请重试或重置。") }
+        guard ok else { throw CaptureError.unavailable(L10n.text("无法拼接当前画面，请重试或重置。")) }
         try Task.checkCancellation()
         if step.limit, let previous {
             return .init(canvas: previous, motion: .limitReached, preview: nil, prepended: false)
@@ -141,7 +141,7 @@ private actor StitchSession {
         try Task.checkCancellation()
         if let finalized {
             guard finalized.request == canvas.generation else {
-                throw CaptureError.unavailable("长截图已完成，无法切换到其他帧。")
+                throw CaptureError.unavailable(L10n.text("长截图已完成，无法切换到其他帧。"))
             }
             return try verticalImage(request: finalized.request, generation: finalized.generation, height: finalized.height)
         }
@@ -163,7 +163,7 @@ private actor StitchSession {
 
     private func verticalImage(request: UInt64, generation: UInt64, height: Int) throws -> CGImage {
         guard let bytes = luma_stitch_finish_vertical(handle.pointer, generation, Int32(width), Int32(height)) else {
-            throw CaptureError.unavailable("无法生成长截图。")
+            throw CaptureError.unavailable(L10n.text("无法生成长截图。"))
         }
         // A confirmed pending edge can advance the Rust generation on first finish.
         // Remember both IDs so a retry never pushes that frame twice.
@@ -174,7 +174,7 @@ private actor StitchSession {
             if let info { Unmanaged<Handle>.fromOpaque(info).release() }
         }) else {
             owner.release()
-            throw CaptureError.unavailable("无法读取长截图像素。")
+            throw CaptureError.unavailable(L10n.text("无法读取长截图像素。"))
         }
         return try makeImage(provider: provider, width: width, height: height, preview: false)
     }
@@ -186,13 +186,13 @@ private actor StitchSession {
         let h = max(1, Int((Double(canvas.height) * ratio).rounded()))
         guard h <= LongCaptureLimits.heightLimit(width: w),
               let data = CFDataCreateMutable(nil, w * h * 4) else {
-            throw CaptureError.unavailable("长截图超出当前内存上限。")
+            throw CaptureError.unavailable(L10n.text("长截图超出当前内存上限。"))
         }
         CFDataSetLength(data, w * h * 4)
         guard luma_stitch_render(handle.pointer, canvas.generation, CFDataGetMutableBytePtr(data),
                                  CFDataGetLength(data), Int32(w), Int32(h)),
               let provider = CGDataProvider(data: data) else {
-            throw CaptureError.unavailable("无法生成长截图。")
+            throw CaptureError.unavailable(L10n.text("无法生成长截图。"))
         }
         return try makeImage(provider: provider, width: w, height: h, preview: preview)
     }
@@ -202,7 +202,7 @@ private actor StitchSession {
                                   bytesPerRow: w * 4, space: colorSpace,
                                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                                   provider: provider, decode: nil, shouldInterpolate: preview, intent: .defaultIntent) else {
-            throw CaptureError.unavailable("无法生成长截图。")
+            throw CaptureError.unavailable(L10n.text("无法生成长截图。"))
         }
         try Task.checkCancellation()
         return image
