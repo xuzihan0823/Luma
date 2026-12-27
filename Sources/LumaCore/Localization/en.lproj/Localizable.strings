@@ -680,7 +680,6 @@
 "剪贴板历史…" = "Clipboard History…";
 "保留时间" = "Keep for";
 "记录上限" = "Item limit";
-"自动粘贴到原应用（需辅助功能权限）" = "Auto-paste into the previous app (requires Accessibility)";
 "排除应用…" = "Exclude Apps…";
 "开启后记录新拷贝的内容，在本机加密存储。未标记的敏感内容也可能被记录。关闭后停止记录，保留已有历史。" = "New copies are encrypted on this Mac. Unmarked sensitive content may be included. Turning this off stops collection and retains existing history.";
 "可在「快捷键」中更改组合键。上限 64 MB，单条 12 MB。超限或到期时自动清理，收藏除外。" = "Customize the shortcut in Shortcuts. Up to 64 MB total and 12 MB per item. Older items are removed at expiry or capacity, except favorites.";
@@ -694,7 +693,6 @@
 "收藏" = "Add to Favorites";
 "只删除 Luma 的记录，不影响系统剪贴板、原文件或截图历史。" = "This clears only Luma’s clipboard history. The system clipboard, original files and screenshot history are preserved.";
 "回车复制" = "Return to copy";
-"回车粘贴" = "Return to paste";
 "已暂停记录" = "History paused";
 "搜索剪贴板历史" = "Search clipboard history";
 "暂停记录" = "Pause History";

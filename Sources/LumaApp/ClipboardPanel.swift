@@ -59,7 +59,7 @@ struct ClipboardPanel: View {
                 Text(model.paused ? L10n.text("已暂停记录") : "\(items.count) / \(settings.limit)")
                     .foregroundStyle(model.paused ? Color.orange : Color(nsColor: .secondaryLabelColor))
                 Spacer()
-                Text(settings.autoPaste && AXIsProcessTrusted() ? L10n.text("回车粘贴") : L10n.text("回车复制"))
+                Text(L10n.text("回车复制"))
                 Text("⌘ 1–9").foregroundStyle(.secondary)
             }.font(.caption).monospacedDigit().foregroundStyle(Color(nsColor: .labelColor))
         }

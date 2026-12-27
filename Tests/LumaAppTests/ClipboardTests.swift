@@ -14,7 +14,7 @@ struct ClipboardTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = ClipboardSettings(defaults: defaults)
         let app = LumaAppDelegate(clipboardSettings: settings)
-        #expect(!settings.history && !settings.recovery && !settings.autoPaste)
+        #expect(!settings.history && !settings.recovery)
         for history in [true, false] {
             for recovery in [true, false] {
                 settings.history = history
@@ -127,8 +127,11 @@ struct ClipboardTests {
         model.query = "FIR"
         let entry = try #require(model.filtered.first)
         #expect(entry.content == .text("first"))
+        let originalIDs = model.entries.map(\.id)
         model.choose(entry)
         #expect(ClipboardFormat.read(board) == .text("first"))
+        await model.poll()
+        #expect(model.entries.map(\.id) == originalIDs)
         model.query = ""
         settings.recovery = true
         let panel = GlassPanelWindow(title: "Test", initialSize: CGSize(width: 470, height: 330),

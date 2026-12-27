@@ -23,9 +23,6 @@ final class ClipboardSettings: ObservableObject {
             onChange?()
         }
     }
-    @Published var autoPaste: Bool {
-        didSet { defaults.set(autoPaste, forKey: "Luma.clipboard.paste") }
-    }
     @Published var days: Int {
         didSet {
             defaults.set(days, forKey: "Luma.clipboard.days")
@@ -46,7 +43,6 @@ final class ClipboardSettings: ObservableObject {
         self.defaults = defaults
         recovery = defaults.bool(forKey: "Luma.clipboard.recovery")
         history = defaults.bool(forKey: "Luma.clipboard.history")
-        autoPaste = defaults.bool(forKey: "Luma.clipboard.paste")
         let days = defaults.integer(forKey: "Luma.clipboard.days")
         self.days = Self.durations.contains(days) ? days : 7
         let count = defaults.integer(forKey: "Luma.clipboard.limit")
@@ -87,12 +83,6 @@ struct ClipboardSettingsSection: View {
                     ForEach(ClipboardSettings.counts, id: \.self) { Text(String($0)).tag($0) }
                 }
                 .pickerStyle(.menu).menuStyle(.button).modifier(SettingsGlassButtonModifier(prominent: false))
-                Toggle(L10n.text("自动粘贴到原应用（需辅助功能权限）"), isOn: $settings.autoPaste)
-                    .onChange(of: settings.autoPaste) { _, enabled in
-                        if enabled {
-                            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-                        }
-                    }
                 ForEach(settings.excluded, id: \.self) { id in
                     HStack {
                         Text(id).lineLimit(1).truncationMode(.middle)

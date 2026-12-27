@@ -13,7 +13,6 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     private var lastChange: Int
     private var revision = 0
     private var target: NSRunningApplication?
-    private var pasteTask: Task<Void, Never>?
     private var window: GlassPanelWindow?
     private var importTask: Task<Void, Never>?
     var onImage: ((Data, HistoryReuseAction) async throws -> Void)?
@@ -60,7 +59,6 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         reading?.cancel()
         monitor?.cancel()
         monitor = nil
-        pasteTask?.cancel()
         window?.close()
         entries = []
         query = ""
@@ -130,7 +128,6 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        pasteTask?.cancel()
         target = NSWorkspace.shared.frontmostApplication
         query = ""
         selected = nil
@@ -197,23 +194,9 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         }
         lastChange = board.changeCount
         window?.close()
-        guard let target, target.processIdentifier != getpid(), !target.isTerminated,
-              target.activate(options: []), settings.autoPaste, AXIsProcessTrusted() else { return }
-        // Never send a paste to another app or send newer clipboard contents.
-        pasteTask = Task { [weak self, lastChange] in
-            for _ in 0..<15 {
-                do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
-                guard let self, self.settings.history, self.settings.autoPaste,
-                      self.board.changeCount == lastChange, !target.isTerminated else { return }
-                guard target.isActive else { continue }
-                guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true),
-                      let up = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: false) else { return }
-                down.flags = .maskCommand
-                up.flags = .maskCommand
-                down.postToPid(target.processIdentifier)
-                up.postToPid(target.processIdentifier)
-                return
-            }
+        // Return focus so the user can paste manually.
+        if let target, target.processIdentifier != getpid(), !target.isTerminated {
+            target.activate(options: [])
         }
     }
 
