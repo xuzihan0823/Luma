@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 import LumaCore
-import UniformTypeIdentifiers
 
 @MainActor
 final class ClipboardSettings: ObservableObject {
@@ -62,9 +61,6 @@ final class ClipboardSettings: ObservableObject {
             onLimitsChanged?()
         }
     }
-    @Published var excluded: [String] {
-        didSet { defaults.set(excluded, forKey: "Luma.clipboard.excluded") }
-    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -76,17 +72,6 @@ final class ClipboardSettings: ObservableObject {
         self.days = Self.durations.contains(days) ? days : 7
         let count = defaults.integer(forKey: "Luma.clipboard.limit")
         limit = Self.counts.contains(count) ? count : 100
-        excluded = defaults.stringArray(forKey: "Luma.clipboard.excluded") ?? []
-    }
-
-    func excludeApp() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.applicationBundle]
-        panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.allowsMultipleSelection = true
-        guard panel.runModal() == .OK else { return }
-        let ids = panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier }
-        excluded = Set(excluded + ids).sorted()
     }
 }
 
@@ -112,26 +97,14 @@ struct ClipboardSettingsSection: View {
                     ForEach(ClipboardSettings.counts, id: \.self) { Text(String($0)).tag($0) }
                 }
                 .pickerStyle(.menu).menuStyle(.button).modifier(SettingsGlassButtonModifier(prominent: false))
-                ForEach(settings.excluded, id: \.self) { id in
-                    HStack {
-                        Text(id).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Button(L10n.text("移除")) { settings.excluded.removeAll { $0 == id } }
-                            .modifier(SettingsGlassButtonModifier(prominent: false))
-                    }
-                }
-                HStack {
-                    Button(L10n.text("排除应用…")) { settings.excludeApp() }
-                        .modifier(SettingsGlassButtonModifier(prominent: false))
-                    Spacer()
-                    if let model = settings.historyController {
-                        ClearClipboardHistoryButton(model: model)
-                    }
+                if let model = settings.historyController {
+                    ClearClipboardHistoryButton(model: model)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(L10n.text("开启后记录新拷贝的内容，在本机加密存储。未标记的敏感内容也可能被记录。关闭后停止记录，保留已有历史。"))
+                Text(L10n.text("开启后记录所有应用中新拷贝的内容，在本机加密存储。未标记为保密的密码等敏感内容也可能被记录。关闭后停止记录，保留已有历史。"))
                 if settings.history {
                     Text(L10n.text("可在「快捷键」中更改组合键。上限 64 MB，单条 12 MB。超限或到期时自动清理，收藏除外。"))
                 }

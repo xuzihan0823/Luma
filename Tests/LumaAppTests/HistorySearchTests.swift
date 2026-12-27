@@ -74,7 +74,7 @@ struct HistorySearchTests {
         let reader = ReadCounter()
         let index = HistorySearch(directory: directory, key: key, automaticBudget: false) { try await reader.read($0) }
         let model = ClipboardController(settings: settings, board: board, worker: worker, store: store,
-                                        search: index, source: { nil })
+                                        search: index)
         let png = try samplePNG()
         let shot = try await store.importClipboardImage(png)
         model.screenshotsChanged()
@@ -178,7 +178,7 @@ struct HistorySearchTests {
         let index = HistorySearch(directory: root.appendingPathComponent("Search"),
                                   automaticBudget: false) { try await reader.read($0) }
         let model = ClipboardController(settings: settings, board: board, worker: worker,
-                                        store: store, search: index, source: { nil })
+                                        store: store, search: index)
         let png = try samplePNG()
         let shot = try await store.importClipboardImage(png)
         await model.apply(.open)
@@ -247,8 +247,7 @@ struct HistorySearchTests {
         let worker = ClipboardWorker(directory: root.appendingPathComponent("Clips"), key: key)
         let reader = SearchReader()
         let model = ClipboardController(settings: settings, board: board, worker: worker, store: store,
-            search: HistorySearch(directory: cache, key: key, automaticBudget: false) { _ in await reader.recognize() },
-            source: { nil })
+            search: HistorySearch(directory: cache, key: key, automaticBudget: false) { _ in await reader.recognize() })
         settings.onChange = { [weak model] in model?.applyImageSearchSetting() }
         await model.apply(.open)
         #expect(ClipboardFormat.write(.text("ordinary keyword"), to: board))

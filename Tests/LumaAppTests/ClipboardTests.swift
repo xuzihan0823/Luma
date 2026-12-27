@@ -112,7 +112,7 @@ struct ClipboardTests {
         settings.history = true
         let model = ClipboardController(settings: settings, board: board,
             worker: ClipboardWorker(directory: root, key: SymmetricKey(size: .bits256)),
-            search: HistorySearch(directory: root.appendingPathComponent("Search")), source: { nil })
+            search: HistorySearch(directory: root.appendingPathComponent("Search")))
         settings.historyController = model
         await model.apply(.open)
         #expect(ClipboardFormat.write(.text("before"), to: board))
@@ -129,7 +129,7 @@ struct ClipboardTests {
         #expect(ClipboardFormat.read(board) == .text("after"))
     }
 
-    @Test func recordingExclusionsAndRestore() async throws {
+    @Test func recordingIgnoresLegacyAppExclusionsAndRestoresHistory() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         let board = NSPasteboard.withUniqueName()
@@ -139,23 +139,27 @@ struct ClipboardTests {
             board.releaseGlobally()
             try? FileManager.default.removeItem(at: root)
         }
+        let legacyApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "test.app"
+        defaults.set([legacyApp], forKey: "Luma.clipboard.excluded")
         let settings = ClipboardSettings(defaults: defaults)
         settings.history = true
         _ = ClipboardFormat.write(.text("before"), to: board)
         let worker = ClipboardWorker(directory: root, key: SymmetricKey(size: .bits256))
         let model = ClipboardController(settings: settings, board: board, worker: worker,
-                                        search: HistorySearch(directory: root.appendingPathComponent("Search")),
-                                        source: { "test.app" })
+                                        search: HistorySearch(directory: root.appendingPathComponent("Search")))
         await model.apply(.open)
         await model.poll()
         #expect(model.entries.isEmpty)
-        settings.excluded = ["test.app"]
-        _ = ClipboardFormat.write(.text("excluded"), to: board)
+        board.clearContents()
+        let concealed = NSPasteboardItem()
+        concealed.setString("private sample", forType: .string)
+        concealed.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+        #expect(board.writeObjects([concealed]))
         await model.poll()
-        settings.excluded = []
         #expect(model.entries.isEmpty)
         _ = ClipboardFormat.write(.text("first"), to: board)
         await model.poll()
+        #expect(model.entries.map(\.content) == [.text("first")])
         _ = ClipboardFormat.write(.text("second"), to: board)
         await model.poll()
         #expect(model.entries.count == 2)

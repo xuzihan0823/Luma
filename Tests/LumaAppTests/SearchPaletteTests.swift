@@ -38,8 +38,7 @@ struct SearchPaletteTests {
         let model = ClipboardController(
             settings: settings, board: board,
             worker: ClipboardWorker(directory: root, key: SymmetricKey(size: .bits256)),
-            search: HistorySearch(directory: root.appendingPathComponent("Search"), automaticBudget: false),
-            source: { "test.app" }
+            search: HistorySearch(directory: root.appendingPathComponent("Search"), automaticBudget: false)
         )
         defer { model.stop() }
         await model.apply(.open)
@@ -109,8 +108,7 @@ struct SearchPaletteTests {
         let model = ClipboardController(
             settings: settings, board: board,
             worker: ClipboardWorker(directory: root, key: SymmetricKey(size: .bits256)),
-            search: HistorySearch(directory: root.appendingPathComponent("Search"), automaticBudget: false),
-            source: { "test.app" }
+            search: HistorySearch(directory: root.appendingPathComponent("Search"), automaticBudget: false)
         )
         defer { model.stop() }
         let expected = SearchPaletteLayout.barHeight

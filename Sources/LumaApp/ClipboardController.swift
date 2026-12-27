@@ -20,9 +20,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     var copyScreenshot: HistoryAction?
     var reuseScreenshot: HistoryReuseHandler?
     var protectedSources: () -> Set<UUID> = { [] }
-    private let source: () -> String?
     private var monitor: Task<Void, Never>?
-    private var reading: Task<Void, Never>?
     private var lastChange: Int
     private var revision = 0
     private var target: NSRunningApplication?
@@ -66,12 +64,10 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     init(settings: ClipboardSettings, board: NSPasteboard = .general, worker: ClipboardWorker = ClipboardWorker(),
-         store: AssetStore? = nil, search: @escaping @autoclosure () -> HistorySearch = HistorySearch(),
-         source: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }) {
+         store: AssetStore? = nil, search: @escaping @autoclosure () -> HistorySearch = HistorySearch()) {
         self.settings = settings
         self.board = board
         self.worker = worker
-        self.source = source
         self.store = store
         makeSearch = search
         self.search = search()
@@ -86,8 +82,6 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     func start() {
         guard monitor == nil, settings.history else { return }
         lastChange = board.changeCount
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didLeaveApp(_:)),
-            name: NSWorkspace.didDeactivateApplicationNotification, object: nil)
         monitor = Task { [weak self] in
             await self?.apply(.open)
             var nextTrim = Date.now.addingTimeInterval(600)
@@ -131,8 +125,6 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         smartEnabled = false
         screenshotSync?.cancel()
         Task { [search] in await search.stop() }
-        NSWorkspace.shared.notificationCenter.removeObserver(self)
-        reading?.cancel()
         monitor?.cancel()
         monitor = nil
         window?.close()
@@ -141,34 +133,16 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         items = []
     }
 
-    private func excluded(_ identifier: String) -> Bool {
-        settings.excluded.contains(identifier) || [
-            "com.apple.Passwords", "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop"
-        ].contains(identifier)
-    }
-
-    // Cover copies followed by a switch to a different app between polls.
-    @objc private func didLeaveApp(_ event: Notification) {
-        guard let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              let id = app.bundleIdentifier, excluded(id) else { return }
-        reading?.cancel()
-        lastChange = board.changeCount
-    }
-
     func poll() async {
         guard settings.history, revision > 0 else { return }
         let change = board.changeCount
         guard change != lastChange else { return }
         lastChange = change
-        if let app = source(), excluded(app) { return }
         if #available(macOS 15.4, *), board.accessBehavior == .alwaysDeny {
             message = L10n.text("系统已禁止读取剪贴板，请在系统设置中允许 Luma 访问。")
             return
         }
-        let task = Task { await self.apply(.read(self.board.name.rawValue, change)) }
-        reading = task
-        await task.value
-        reading = nil
+        await apply(.read(board.name.rawValue, change))
     }
 
     func apply(_ action: ClipboardWorker.Action) async {

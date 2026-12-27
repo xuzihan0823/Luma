@@ -680,8 +680,7 @@
 "剪贴板历史…" = "Clipboard History…";
 "保留时间" = "Keep for";
 "记录上限" = "Item limit";
-"排除应用…" = "Exclude Apps…";
-"开启后记录新拷贝的内容，在本机加密存储。未标记的敏感内容也可能被记录。关闭后停止记录，保留已有历史。" = "New copies are encrypted on this Mac. Unmarked sensitive content may be included. Turning this off stops collection and retains existing history.";
+"开启后记录所有应用中新拷贝的内容，在本机加密存储。未标记为保密的密码等敏感内容也可能被记录。关闭后停止记录，保留已有历史。" = "New copies from all apps are encrypted on this Mac. Passwords and other sensitive content may be saved if not marked as confidential. Turning this off stops collection and preserves existing history.";
 "可在「快捷键」中更改组合键。上限 64 MB，单条 12 MB。超限或到期时自动清理，收藏除外。" = "Customize the shortcut in Shortcuts. Up to 64 MB total and 12 MB per item. Older items are removed at expiry or capacity, except favorites.";
 "图片" = "Image";
 "收藏已占满容量，请取消部分收藏。" = "Favorites are taking up all available space. Remove some favorites to continue.";
