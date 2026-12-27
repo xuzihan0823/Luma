@@ -256,8 +256,9 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: L10n.text("恢复未完成的录屏…"), action: #selector(recoverRecording), keyEquivalent: "")
         menu.addItem(shortcutWarning)
         menu.addItem(withTitle: L10n.text("截图历史…"), action: #selector(showHistoryPanel), keyEquivalent: "")
-        let searchTitle = clipboardSettings.history ? L10n.text("全局历史搜索…") : L10n.text("搜索截图文字…")
-        menu.addItem(withTitle: searchTitle, action: #selector(showHistorySearch), keyEquivalent: "")
+        if let searchTitle = clipboardSettings.searchMenuTitle {
+            menu.addItem(withTitle: searchTitle, action: #selector(showHistorySearch), keyEquivalent: "")
+        }
         if clipboardSettings.recovery {
             menu.addItem(withTitle: L10n.text("一键恢复剪贴板接力"), action: #selector(recoverHandoff), keyEquivalent: "")
         }
@@ -525,7 +526,10 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func configureClipboard() {
         hotKeyManager.setClipboardEnabled(clipboardSettings.history)
-        guard clipboard?.monitoring != clipboardSettings.history else { return }
+        if let clipboard, clipboard.monitoring == clipboardSettings.history {
+            clipboard.applyImageSearchSetting()
+            return
+        }
         clipboard?.stop()
         let controller = ClipboardController(settings: clipboardSettings, store: assetStore)
         controller.foregroundBusy = { [weak self] in

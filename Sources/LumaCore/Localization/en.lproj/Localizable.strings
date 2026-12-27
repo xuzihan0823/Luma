@@ -711,3 +711,5 @@
 "图片文字在本机后台识别，索引加密保存。旧图在空闲时处理，已标记的打码前原图和旧版截图不参与搜索。" = "Luma recognizes image text in the background on this Mac and encrypts the index. Older images are processed when idle. Pre-redaction originals and earlier versions marked as superseded are excluded.";
 "全局历史搜索…" = "Search All History…";
 "搜索截图文字…" = "Search Screenshot Text…";
+"图片文字搜索" = "Search Text in Images";
+"在本机后台识别截图和剪贴板历史中的图片文字。关闭后停止识别并释放内存索引，保留加密缓存和手动提取文字功能。" = "Recognize text in screenshots and clipboard history on this Mac. Turning this off stops background recognition and frees the in-memory index. The encrypted cache and manual text extraction remain available.";

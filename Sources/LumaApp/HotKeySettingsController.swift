@@ -14,7 +14,7 @@ struct HotKeySettingsTabView: View {
                 hotKeyRow(L10n.text("手动长截图"), .longCapture)
                 hotKeyRow(L10n.text("屏幕录制"), .screenRecording)
                 if viewModel.clipboardSettings.history {
-                    hotKeyRow(L10n.text("全局历史搜索"), .clipboard)
+                    hotKeyRow(viewModel.clipboardSettings.searchTitle, .clipboard)
                 }
             } header: {
                 Text(L10n.text("全局快捷键"))

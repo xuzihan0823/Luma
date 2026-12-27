@@ -73,9 +73,9 @@ actor HistorySearch {
     }
 
     private let directory: URL
-    private let reader: Reader
+    private let reader: Reader?
     private let automaticBudget: Bool
-    private var budget = HistoryIndexBudget()
+    private lazy var budget = HistoryIndexBudget()
     private let started = Date()
     private var key: SymmetricKey?
     private var table: HistoryTextIndex?
@@ -91,17 +91,18 @@ actor HistorySearch {
     private var runner: Task<Void, Never>?
     private var waiting = false
     private var stopped = false
-    private static let helper = VisionWorker(idleDelay: .seconds(4), timeout: .seconds(18), background: true)
+    private var helper: VisionWorker?
 
     init(directory: URL = AssetStore.defaultRootURL.deletingLastPathComponent().appendingPathComponent("Search"),
-         key: SymmetricKey? = nil, automaticBudget: Bool = true, reader: @escaping Reader = recognize) {
+         key: SymmetricKey? = nil, automaticBudget: Bool = true, reader: Reader? = nil) {
         self.directory = directory
         self.key = key
         self.automaticBudget = automaticBudget
         self.reader = reader
     }
 
-    private static func recognize(_ source: HistorySource) async throws -> String {
+    private func recognize(_ source: HistorySource) async throws -> String {
+        if let reader { return try await reader(source) }
         let request: VisionWorker.Request
         switch source {
         case .screenshot(let asset): request = .index(file: asset.fileURL, png: nil)
@@ -109,24 +110,41 @@ actor HistorySearch {
             guard case .png(let data) = entry.content else { throw OCRServiceError.unreadableImage }
             request = .index(file: nil, png: data)
         }
+        let helper = self.helper ?? VisionWorker(idleDelay: .seconds(4), timeout: .seconds(18), background: true)
+        self.helper = helper
         guard case let .text(text) = try await helper.exchange(request) else { throw OCRServiceError.unreadableImage }
         return text
     }
 
-    func stop() {
+    func stop() async {
         stopped = true
         runner?.cancel()
         live.removeAll()
+        pending.removeAll()
+        indexed.removeAll()
         table = nil
+        key = nil
+        await helper?.stop()
+        helper = nil
     }
 
     func waitUntilIdle() async { await runner?.value }
 
     func synchronize(clips: [ClipboardEntry]? = nil, screenshots: [CaptureAsset]? = nil,
-                     busy: @escaping Busy, notify: @escaping Notify) {
+                     enabled: Bool = true, busy: @escaping Busy, notify: @escaping Notify) {
         guard !stopped, !Task.isCancelled else { return }
         let prefix = clips != nil ? "clip-" : "shot-"
         let sources = clips?.map(HistorySource.clipboard) ?? (screenshots ?? []).map(HistorySource.screenshot)
+        // While disabled only remove orphaned cache files. Never load image text, open
+        // the keychain, or retain clipboard images for indexing.
+        if !enabled {
+            guard let files = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+            let names = Set(sources.compactMap(\.cacheName))
+            for file in files where file.hasPrefix(prefix) && file.hasSuffix(".lumaocr") && !names.contains(file) {
+                removeCache(file)
+            }
+            return
+        }
         var incoming = Set<String>()
         var changed = false
         for source in sources {
@@ -228,7 +246,7 @@ actor HistorySearch {
                    let record = cached(duplicate) {
                     text = record.text
                 } else {
-                    text = try await reader(source)
+                    text = try await recognize(source)
                 }
                 try Task.checkCancellation()
                 guard live[name] != nil else { continue }
@@ -311,8 +329,8 @@ actor HistorySearch {
         try? FileManager.default.removeItem(at: url)
     }
 
-    func search(_ query: String, entries: [ClipboardEntry], screenshots: [CaptureAsset]) throws -> Batch {
-        let candidates = try table?.matches(query)
+    func search(_ query: String, entries: [ClipboardEntry], screenshots: [CaptureAsset], imageText: Bool = true) throws -> Batch {
+        let candidates = imageText ? try table?.matches(query) : nil
         var batch = Batch()
         func lookup(_ source: HistorySource) {
             guard let name = source.cacheName else { return }
@@ -332,10 +350,11 @@ actor HistorySearch {
             let source = HistorySource.clipboard(entry)
             if let hit = HistoryHit.match(source, text: entry.label, query: query) {
                 batch.hits.append(hit)
-            } else if case .png = entry.content {
+            } else if imageText, case .png = entry.content {
                 lookup(source)
             }
         }
+        guard imageText else { return batch }
         for asset in screenshots {
             try Task.checkCancellation()
             lookup(.screenshot(asset))

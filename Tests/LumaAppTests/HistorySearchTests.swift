@@ -66,6 +66,7 @@ struct HistorySearchTests {
         }
         let settings = ClipboardSettings(defaults: defaults)
         settings.history = true
+        settings.imageSearch = true
         let directory = root.appendingPathComponent("Search")
         let key = SymmetricKey(size: .bits256)
         let store = AssetStore(rootURL: root.appendingPathComponent("Assets"))
@@ -150,6 +151,73 @@ struct HistorySearchTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
+    @Test func optInStopsPendingVisionAndKeepsClipboardSearchAndEncryptedCache() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let settings = ClipboardSettings(defaults: defaults)
+        settings.history = true
+        let store = AssetStore(rootURL: root.appendingPathComponent("Assets"))
+        let shot = try await store.importClipboardImage(samplePNG())
+        let cache = root.appendingPathComponent("Search")
+        let key = SymmetricKey(size: .bits256)
+        let worker = ClipboardWorker(directory: root.appendingPathComponent("Clips"), key: key)
+        let reader = SearchReader()
+        let model = ClipboardController(settings: settings, board: board, worker: worker, store: store,
+            search: HistorySearch(directory: cache, key: key, automaticBudget: false) { _ in await reader.recognize() },
+            source: { nil })
+        settings.onChange = { [weak model] in model?.applyImageSearchSetting() }
+        await model.apply(.open)
+        #expect(ClipboardFormat.write(.text("ordinary keyword"), to: board))
+        await model.poll()
+        #expect(ClipboardFormat.write(.png(try samplePNG()), to: board))
+        await model.poll()
+        model.screenshotsChanged()
+        await model.screenshotSync?.value
+        model.query = "keyword"
+        await model.searchTask?.value
+        #expect(model.items.count == 1 && model.remaining == 0)
+        #expect(await reader.calls == 0)
+        #expect(!FileManager.default.fileExists(atPath: cache.path))
+        model.togglePause()
+        settings.imageSearch = true
+        await model.indexTransition?.value
+        await reader.waitForStart()
+        settings.imageSearch = false
+        await model.indexTransition?.value
+        await reader.finish()
+        await model.searchTask?.value
+        #expect(model.items.count == 1 && model.remaining == 0 && model.paused)
+        #expect(!FileManager.default.fileExists(atPath: cache.path))
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        let name = try #require(HistorySource.screenshot(shot).cacheName)
+        let url = cache.appendingPathComponent(name)
+        let encrypted = try AES.GCM.seal(Data("cached keyword".utf8), using: key, authenticating: Data(name.utf8))
+        try encrypted.combined?.write(to: url)
+        await model.apply(.delete(Set(model.entries.filter { if case .png = $0.content { true } else { false } }.map(\.id))))
+        settings.imageSearch = true
+        await model.indexTransition?.value
+        await model.screenshotSync?.value
+        for _ in 0..<100 where model.items.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.items.count == 2)
+        settings.imageSearch = false
+        await model.indexTransition?.value
+        await model.searchTask?.value
+        #expect(model.items.count == 1 && model.remaining == 0 && model.paused)
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        try await store.remove(shot.id)
+        model.screenshotsChanged()
+        await model.screenshotSync?.value
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(await reader.calls == 1)
+    }
+
     @Test func cancelledRecognitionCannotRestoreRemovedResult() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = UUID().uuidString
@@ -167,8 +235,9 @@ struct HistorySearchTests {
         let index = HistorySearch(directory: directory, key: SymmetricKey(size: .bits256), automaticBudget: false) {
             _ in await reader.recognize()
         }
-        let model = ClipboardController(settings: ClipboardSettings(defaults: defaults), board: board,
-                                        store: store, search: index)
+        let settings = ClipboardSettings(defaults: defaults)
+        settings.imageSearch = true
+        let model = ClipboardController(settings: settings, board: board, store: store, search: index)
         model.screenshotsChanged()
         await model.screenshotSync?.value
         await reader.waitForStart()

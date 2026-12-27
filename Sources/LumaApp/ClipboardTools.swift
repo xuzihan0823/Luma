@@ -23,6 +23,23 @@ final class ClipboardSettings: ObservableObject {
             onChange?()
         }
     }
+    @Published var imageSearch: Bool {
+        didSet {
+            defaults.set(imageSearch, forKey: "Luma.search.imageText")
+            onChange?()
+        }
+    }
+
+    var searchTitle: String {
+        if !imageSearch { return L10n.text("剪贴板历史") }
+        return history ? L10n.text("全局历史搜索") : L10n.text("搜索截图文字")
+    }
+
+    var searchMenuTitle: String? {
+        if !imageSearch { return history ? L10n.text("剪贴板历史…") : nil }
+        return history ? L10n.text("全局历史搜索…") : L10n.text("搜索截图文字…")
+    }
+
     @Published var days: Int {
         didSet {
             defaults.set(days, forKey: "Luma.clipboard.days")
@@ -43,6 +60,7 @@ final class ClipboardSettings: ObservableObject {
         self.defaults = defaults
         recovery = defaults.bool(forKey: "Luma.clipboard.recovery")
         history = defaults.bool(forKey: "Luma.clipboard.history")
+        imageSearch = defaults.bool(forKey: "Luma.search.imageText")
         let days = defaults.integer(forKey: "Luma.clipboard.days")
         self.days = Self.durations.contains(days) ? days : 7
         let count = defaults.integer(forKey: "Luma.clipboard.limit")
@@ -101,6 +119,11 @@ struct ClipboardSettingsSection: View {
                     Text(L10n.text("可在「快捷键」中更改组合键。上限 64 MB，单条 12 MB。超限或到期时自动清理，收藏除外。"))
                 }
             }
+        }
+        Section {
+            Toggle(L10n.text("图片文字搜索"), isOn: $settings.imageSearch)
+        } footer: {
+            Text(L10n.text("在本机后台识别截图和剪贴板历史中的图片文字。关闭后停止识别并释放内存索引，保留加密缓存和手动提取文字功能。"))
         }
     }
 }

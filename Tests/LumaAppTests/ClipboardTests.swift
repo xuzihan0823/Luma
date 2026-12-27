@@ -14,18 +14,23 @@ struct ClipboardTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = ClipboardSettings(defaults: defaults)
         let app = LumaAppDelegate(clipboardSettings: settings)
-        #expect(!settings.history && !settings.recovery)
-        for history in [true, false] {
+        #expect(!settings.history && !settings.recovery && !settings.imageSearch)
+        for (history, imageSearch, title) in [
+            (false, false, nil), (true, false, L10n.text("剪贴板历史…")),
+            (false, true, L10n.text("搜索截图文字…")), (true, true, L10n.text("全局历史搜索…"))
+        ] {
             for recovery in [true, false] {
                 settings.history = history
+                settings.imageSearch = imageSearch
                 settings.recovery = recovery
                 let menu = app.makeMenu()
                 let actions = menu.items.compactMap(\.action)
-                let searchTitle = history ? L10n.text("全局历史搜索…") : L10n.text("搜索截图文字…")
-                #expect(menu.item(withTitle: searchTitle)?.action == NSSelectorFromString("showHistorySearch"))
+                let search = menu.items.first { $0.action == NSSelectorFromString("showHistorySearch") }
+                #expect(search?.title == title)
                 #expect(actions.contains(NSSelectorFromString("recoverHandoff")) == recovery)
                 let reloaded = ClipboardSettings(defaults: defaults)
                 #expect(reloaded.history == history && reloaded.recovery == recovery)
+                #expect(reloaded.imageSearch == imageSearch)
             }
         }
     }

@@ -12,7 +12,7 @@ struct ClipboardPanel: View {
         let items = model.items
         VStack(spacing: 10) {
             HStack(spacing: 10) {
-                Text(model.title).font(.headline).lineLimit(1).foregroundStyle(Color(nsColor: .labelColor))
+                Text(settings.searchTitle).font(.headline).lineLimit(1).foregroundStyle(Color(nsColor: .labelColor))
                 Spacer()
                 if settings.recovery {
                     icon("arrow.triangle.2.circlepath", L10n.text("一键恢复剪贴板接力")) { model.onRecover?() }
@@ -27,9 +27,10 @@ struct ClipboardPanel: View {
             .padding(.leading, 68)
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField(settings.history ? L10n.text("搜索剪贴板和截图中的文字") : L10n.text("搜索截图文字"),
-                          text: $model.query)
-                    .help(L10n.text("图片文字在本机后台识别，索引加密保存。旧图在空闲时处理，已标记的打码前原图和旧版截图不参与搜索。"))
+                TextField(searchPrompt, text: $model.query)
+                    .help(settings.imageSearch
+                          ? L10n.text("图片文字在本机后台识别，索引加密保存。旧图在空闲时处理，已标记的打码前原图和旧版截图不参与搜索。")
+                          : searchPrompt)
                     .focused($searching).textFieldStyle(.plain).foregroundStyle(Color(nsColor: .labelColor))
                 if !model.query.isEmpty {
                     icon("xmark", L10n.text("清除搜索")) { model.query = "" }
@@ -94,6 +95,11 @@ struct ClipboardPanel: View {
         Button(action: perform) { Image(systemName: symbol).frame(width: 17, height: 18) }
             .modifier(SettingsGlassButtonModifier(prominent: false)).controlSize(.small)
             .accessibilityLabel(label).help(label)
+    }
+
+    private var searchPrompt: String {
+        if !settings.imageSearch { return L10n.text("搜索剪贴板历史") }
+        return settings.history ? L10n.text("搜索剪贴板和截图中的文字") : L10n.text("搜索截图文字")
     }
 
     private var emptyTitle: String {
