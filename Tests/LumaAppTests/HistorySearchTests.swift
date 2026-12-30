@@ -163,7 +163,7 @@ struct HistorySearchTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
-    @Test func filtersRespectQueryAndSearchImageMetadataWithoutVision() async throws {
+    @Test func imageFilterRequiresSmartSearchAndResetsWhenDisabled() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -178,10 +178,13 @@ struct HistorySearchTests {
         let store = AssetStore(rootURL: root.appendingPathComponent("Assets"))
         let worker = ClipboardWorker(directory: root.appendingPathComponent("Clips"), key: SymmetricKey(size: .bits256))
         let reader = ReadCounter()
-        let index = HistorySearch(directory: root.appendingPathComponent("Search"),
-                                  automaticBudget: false) { try await reader.read($0) }
-        let model = ClipboardController(settings: settings, board: board, worker: worker,
-                                        store: store, search: index)
+        let key = SymmetricKey(size: .bits256)
+        let directory = root.appendingPathComponent("Search")
+        let smartIndex = HistorySearch(classifier: { _ in ["cat"] }, directory: directory,
+                                       key: key, automaticBudget: false) { try await reader.read($0) }
+        let model = ClipboardController(settings: settings, board: board, worker: worker, store: store,
+            search: settings.smartSearch ? smartIndex : HistorySearch(directory: directory, key: key, automaticBudget: false))
+        settings.onChange = { [weak model] in model?.applyImageSearchSetting() }
         let png = try samplePNG()
         let shot = try await store.importClipboardImage(png)
         await model.apply(.open)
@@ -212,12 +215,25 @@ struct HistorySearchTests {
         await model.searchTask?.value
         #expect(model.filter == nil && model.items.count == 3)
         model.toggleFilter(.images)
+        #expect(model.filter == nil)
         model.query = shot.previewTitle
+        await model.searchTask?.value
+        #expect(model.items.isEmpty)
+        settings.smartSearch = true
+        await model.indexTransition?.value
+        await model.screenshotSync?.value
+        await smartIndex.waitUntilIdle()
+        await model.searchTask?.value
+        model.toggleFilter(.images)
+        #expect(model.filter == .images)
         await model.searchTask?.value
         #expect(model.items.map(\.id) == [.screenshot(shot.id)])
         model.query = shot.createdAt.formatted(Date.ISO8601FormatStyle(timeZone: .current).year())
         await model.searchTask?.value
         #expect(model.items.count == 2)
+        model.query = "猫"
+        await model.searchTask?.value
+        #expect(model.items.count == 2 && model.items.allSatisfy(\.isClassification))
         model.protectedSources = { [shot.id] }
         model.screenshotsChanged()
         await model.searchTask?.value
@@ -228,6 +244,13 @@ struct HistorySearchTests {
         await model.screenshotSync?.value
         await model.searchTask?.value
         #expect(model.items.count == 1 && model.remaining == 0 && !model.incomplete)
+        settings.smartSearch = false
+        await model.indexTransition?.value
+        await model.searchTask?.value
+        #expect(model.filter == nil && model.items.isEmpty)
+        model.query = "needle"
+        await model.searchTask?.value
+        #expect(model.items.count == 3)
         #expect(await reader.reads == 0)
     }
 
@@ -250,9 +273,7 @@ struct HistorySearchTests {
         let worker = ClipboardWorker(directory: root.appendingPathComponent("Clips"), key: key)
         let reader = SearchReader()
         let model = ClipboardController(settings: settings, board: board, worker: worker, store: store,
-            search: HistorySearch(classifier: { _ in [] }, directory: cache, key: key, automaticBudget: false) { _ in
-                await reader.recognize()
-            })
+            search: HistorySearch(directory: cache, key: key, automaticBudget: false) { _ in await reader.recognize() })
         settings.onChange = { [weak model] in model?.applyImageSearchSetting() }
         await model.apply(.open)
         #expect(ClipboardFormat.write(.text("ordinary keyword"), to: board))
@@ -267,11 +288,6 @@ struct HistorySearchTests {
         #expect(await reader.calls == 0)
         #expect(!FileManager.default.fileExists(atPath: cache.path))
         settings.imageSearch = true
-        model.screenshotsChanged()
-        await model.screenshotSync?.value
-        #expect(await reader.calls == 0)
-        #expect(model.indexTransition == nil)
-        settings.smartSearch = true
         await model.indexTransition?.value
         await reader.waitForStart()
         settings.imageSearch = false
@@ -279,8 +295,7 @@ struct HistorySearchTests {
         await reader.finish()
         await model.searchTask?.value
         #expect(model.items.count == 1 && model.remaining == 0 && settings.history)
-        let cancelledFiles = (try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? []
-        #expect(!cancelledFiles.contains { $0.hasSuffix(".lumaocr") })
+        #expect(!FileManager.default.fileExists(atPath: cache.path))
         try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
         let name = try #require(HistorySource.screenshot(shot).cacheName)
         let url = cache.appendingPathComponent(name)

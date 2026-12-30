@@ -10,7 +10,9 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     let store: AssetStore?
     private var search: HistorySearch
     private let makeSearch: () -> HistorySearch
-    private var globalSearchEnabled: Bool
+    private var textEnabled: Bool
+    private var smartEnabled: Bool
+    private var imageSearchEnabled: Bool { textEnabled || smartEnabled }
     private(set) var indexTransition: Task<Void, Never>?
     private(set) var searchTask: Task<Void, Never>?
     var foregroundBusy: HistorySearch.Busy = { false }
@@ -48,10 +50,10 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var incomplete = false
 
     var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private var searchesScreenshots: Bool { filter == .images || (filter == nil && globalSearchEnabled) }
+    private var searchesScreenshots: Bool { imageSearchEnabled && (filter == nil || filter == .images) }
 
     func toggleFilter(_ value: HistoryFilter) {
-        guard settings.history else { return }
+        guard settings.availableFilters.contains(value) else { return }
         filter = filter == value ? nil : value
         if hasQuery { updateSearch() }
     }
@@ -69,7 +71,8 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         self.store = store
         makeSearch = search
         self.search = search()
-        globalSearchEnabled = settings.globalSearchEnabled
+        textEnabled = settings.imageSearch
+        smartEnabled = settings.smartSearch
         lastChange = settings.history ? board.changeCount : 0
         super.init()
     }
@@ -95,29 +98,32 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func applyImageSearchSetting() {
-        guard globalSearchEnabled != settings.globalSearchEnabled else { return }
-        globalSearchEnabled = settings.globalSearchEnabled
+        guard textEnabled != settings.imageSearch || smartEnabled != settings.smartSearch else { return }
+        textEnabled = settings.imageSearch
+        smartEnabled = settings.smartSearch
         screenshotSync?.cancel()
         let old = search
         search = makeSearch()
-        if !settings.history { window?.close() }
+        if !smartEnabled && filter == .images { filter = nil }
+        if !settings.searchAvailable { window?.close() }
         window?.title = settings.searchTitle
         updateSearch()
         let previous = indexTransition
         indexTransition = Task { [weak self, search] in
             await previous?.value
             await old.stop()
-            guard let self, self.search === search, self.globalSearchEnabled else { return }
+            guard let self, self.search === search, self.imageSearchEnabled else { return }
             self.screenshotsChanged()
             if self.settings.history && self.revision > 0 {
-                await search.synchronize(clips: self.entries, enabled: true, smart: true,
+                await search.synchronize(clips: self.entries, enabled: self.textEnabled, smart: self.smartEnabled,
                                          busy: self.foregroundBusy, notify: self.indexChanged)
             }
         }
     }
 
     func stop() {
-        globalSearchEnabled = false
+        textEnabled = false
+        smartEnabled = false
         screenshotSync?.cancel()
         Task { [search] in await search.stop() }
         monitor?.cancel()
@@ -155,7 +161,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
             }
             let opening = if case .open = action { true } else { false }
             if opening || imageIDs(previous) != imageIDs(entries) {
-                await search.synchronize(clips: entries, enabled: globalSearchEnabled, smart: globalSearchEnabled,
+                await search.synchronize(clips: entries, enabled: textEnabled, smart: smartEnabled,
                                          busy: foregroundBusy, notify: indexChanged)
             }
         } catch is CancellationError {
@@ -170,17 +176,17 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         guard let store else { return }
         if searchesScreenshots && hasQuery { updateSearch() }
         screenshotSync?.cancel()
-        screenshotSync = Task(priority: .utility) { [search, protectedSources, foregroundBusy, indexChanged, globalSearchEnabled] in
+        screenshotSync = Task(priority: .utility) { [search, protectedSources, foregroundBusy, indexChanged, textEnabled, smartEnabled] in
             let assets = await store.allAssets()
             let hidden = protectedSources()
             await search.synchronize(screenshots: assets.filter { !hidden.contains($0.id) },
-                                     enabled: globalSearchEnabled, smart: globalSearchEnabled, busy: foregroundBusy, notify: indexChanged)
+                                     enabled: textEnabled, smart: smartEnabled, busy: foregroundBusy, notify: indexChanged)
         }
     }
 
     private var indexChanged: HistorySearch.Notify {
         { [weak self, weak search] in
-            guard let self, self.search === search, self.globalSearchEnabled, self.hasQuery,
+            guard let self, self.search === search, self.imageSearchEnabled, self.hasQuery,
                   self.filter?.canMatchImageText != false else { return }
             self.updateSearch(refresh: true)
         }
@@ -203,7 +209,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         let clips = settings.history ? entries : []
         let includeScreenshots = searchesScreenshots
         if !refresh { items = [] }
-        searchTask = Task(priority: .utility) { [weak self, search, store, protectedSources, globalSearchEnabled, filter] in
+        searchTask = Task(priority: .utility) { [weak self, search, store, protectedSources, textEnabled, smartEnabled, filter] in
             defer { if !Task.isCancelled { self?.searching = false } }
             do {
                 if !refresh { try await Task.sleep(for: .milliseconds(100)) }
@@ -212,7 +218,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
                 let hidden = protectedSources()
                 let batch = try await search.search(term, entries: clips,
                                                     screenshots: assets.filter { !hidden.contains($0.id) },
-                                                    imageText: globalSearchEnabled, smart: globalSearchEnabled, filter: filter)
+                                                    imageText: textEnabled, smart: smartEnabled, filter: filter)
                 try Task.checkCancellation()
                 guard let self else { return }
                 if refresh, let selection = self.selected ?? self.items.first?.id,

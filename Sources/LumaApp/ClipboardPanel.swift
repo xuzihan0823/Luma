@@ -93,9 +93,9 @@ struct ClipboardPanel: View {
             }
             withAnimation(.spring(response: 0.26, dampingFraction: 0.86, blendDuration: 0)) { appeared = true }
         }
-        .task {
-            let count = HistoryFilter.allCases.count
-            guard !reduceMotion, settings.history else {
+        .task(id: settings.availableFilters) {
+            let count = settings.availableFilters.count
+            guard !reduceMotion, count > 0, revealedActions == 0 else {
                 revealedActions = count
                 return
             }
@@ -112,10 +112,8 @@ struct ClipboardPanel: View {
     private var searchBar: some View {
         HStack(spacing: SearchPaletteLayout.actionSpacing) {
             searchField
-            if settings.history {
-                ForEach(HistoryFilter.allCases.prefix(revealedActions), id: \.self) { filter in
-                    filterButton(filter)
-                }
+            ForEach(settings.availableFilters.prefix(revealedActions), id: \.self) { filter in
+                filterButton(filter)
             }
         }
         .frame(height: SearchPaletteLayout.barHeight)
@@ -127,7 +125,7 @@ struct ClipboardPanel: View {
                 .font(.system(size: 19, weight: .regular))
                 .foregroundStyle(.secondary)
             TextField(searchPrompt, text: $model.query)
-                .help(settings.globalSearchEnabled
+                .help(settings.imageSearch
                       ? L10n.text("图片文字在本机后台识别，索引加密保存。旧图在空闲时处理，已标记的打码前原图和旧版截图不参与搜索。")
                       : searchPrompt)
                 .focused($searching).textFieldStyle(.plain)
@@ -267,11 +265,18 @@ struct ClipboardPanel: View {
     }
 
     private var searchPrompt: String {
-        if model.filter == .images || !settings.history {
-            return settings.globalSearchEnabled ? L10n.text("搜索图片文字、场景或物体") : L10n.text("按日期或截图类型搜索")
+        if let filter = model.filter, filter != .images { return filter.title }
+        let imagesOnly = model.filter == .images || !settings.history
+        switch (settings.smartSearch, settings.imageSearch) {
+        case (true, true):
+            return imagesOnly ? L10n.text("搜索图片文字、场景或物体") : L10n.text("搜索历史、图片文字、场景或物体")
+        case (true, false):
+            return imagesOnly ? L10n.text("搜索场景或物体") : L10n.text("搜索历史、场景或物体")
+        case (false, true):
+            return imagesOnly ? L10n.text("搜索图片中的文字") : L10n.text("搜索剪贴板和图片文字")
+        case (false, false):
+            return L10n.text("搜索剪贴板历史")
         }
-        if let filter = model.filter { return filter.title }
-        return settings.globalSearchEnabled ? L10n.text("搜索历史、图片文字、场景或物体") : L10n.text("搜索剪贴板历史")
     }
 
     private func row(_ hit: HistoryHit, selected: Bool) -> some View {

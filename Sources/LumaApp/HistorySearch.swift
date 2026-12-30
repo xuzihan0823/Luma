@@ -375,6 +375,7 @@ actor HistorySearch {
 
     func search(_ query: String, entries: [ClipboardEntry], screenshots: [CaptureAsset],
                 imageText: Bool = true, smart: Bool = false, filter: HistoryFilter? = nil) throws -> Batch {
+        guard filter != .images || smart else { return Batch() }
         let useText = imageText && filter?.canMatchImageText != false
         let useTags = smart && filter?.canMatchImageText != false
         let useIndex = useText || useTags
@@ -414,6 +415,11 @@ actor HistorySearch {
             try Task.checkCancellation()
             guard filter?.includes(entry) != false else { continue }
             let source = HistorySource.clipboard(entry)
+            // In OCR-only search the generic “Image” label is not recognized text.
+            if case .png = entry.content, useText && !useTags {
+                lookup(source)
+                continue
+            }
             let label = filter == .images ? "\(entry.label) · \(entry.date.formatted(dateFormat))" : entry.label
             if let hit = HistoryHit.match(source, text: label, query: query) {
                 batch.hits.append(hit)

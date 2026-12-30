@@ -16,7 +16,7 @@ struct ClipboardTests {
         let app = LumaAppDelegate(clipboardSettings: settings)
         #expect(!settings.history && !settings.recovery && !settings.imageSearch)
         for (smart, ocr, enabled) in [
-            (false, false, false), (true, false, false), (false, true, false), (true, true, true)
+            (false, false, false), (true, false, true), (false, true, true), (true, true, true)
         ] {
             settings.smartSearch = smart
             settings.imageSearch = ocr
@@ -25,6 +25,8 @@ struct ClipboardTests {
                 settings.recovery = recovery
                 let title = enabled ? L10n.text("全局智能搜索…") : (history ? L10n.text("剪贴板历史…") : nil)
                 #expect(settings.searchAvailable == (history || enabled))
+                #expect(settings.availableFilters.contains(.images) == (history && smart))
+                #expect(settings.availableFilters.contains(.links) == history)
                 #expect(settings.searchTitle == (enabled ? L10n.text("全局智能搜索") : L10n.text("剪贴板历史")))
                 let menu = app.makeMenu()
                 let actions = menu.items.compactMap(\.action)

@@ -45,7 +45,7 @@ struct SmartImageSearchTests {
         #expect(try !matches("宠物", "cat"))
     }
 
-    @Test func globalSearchRequiresBothOptionsWithoutClipboardHistory() async throws {
+    @Test func independentGlobalSearchOptionsWithoutClipboardHistory() async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -62,54 +62,69 @@ struct SmartImageSearchTests {
         let folder = root.appendingPathComponent("Search")
         let reader = TagReader()
         let key = SymmetricKey(size: .bits256)
-        let model = ClipboardController(settings: settings, board: board, store: store,
-            search: HistorySearch(classifier: { _ in await reader.classify() }, directory: folder,
-                                  key: key, automaticBudget: false, reader: { _ in "wordmark" }))
+        var indexes: [HistorySearch] = []
+        func makeIndex() -> HistorySearch {
+            let index = HistorySearch(classifier: { _ in await reader.classify() }, directory: folder,
+                                      key: key, automaticBudget: false, reader: { _ in "wordmark" })
+            indexes.append(index)
+            return index
+        }
+        let model = ClipboardController(settings: settings, board: board, store: store, search: makeIndex())
         settings.onChange = { [weak model] in model?.applyImageSearchSetting() }
+        func settle() async {
+            await model.indexTransition?.value
+            await model.screenshotSync?.value
+            await indexes.last?.waitUntilIdle()
+            await model.searchTask?.value
+        }
         model.screenshotsChanged()
-        await model.screenshotSync?.value
+        await settle()
         #expect(await reader.calls == 0)
         #expect(!FileManager.default.fileExists(atPath: folder.path))
         settings.smartSearch = true
-        await model.indexTransition?.value
-        await model.screenshotSync?.value
+        await settle()
         #expect(ClipboardSettings(defaults: defaults).smartSearch)
-        #expect(!settings.imageSearch && !model.monitoring && settings.searchMenuTitle == nil)
-        #expect(model.indexTransition == nil)
+        #expect(!settings.imageSearch && !model.monitoring && settings.searchMenuTitle != nil)
         model.query = "海边"
         await model.searchTask?.value
-        #expect(model.items.isEmpty && model.remaining == 0)
-        #expect(await reader.calls == 0)
-        settings.imageSearch = true
-        await model.indexTransition?.value
-        await model.screenshotSync?.value
-        #expect(!model.monitoring && settings.searchMenuTitle == L10n.text("全局智能搜索…"))
-        // An arriving index batch replaces the debounced query with a refresh.
-        for _ in 0..<100 where model.items.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(model.items.map(\.id) == [.screenshot(shot.id)])
         #expect(model.items.first?.isClassification == true)
         #expect(model.items.first?.excerpt.contains("海边") == true)
         #expect(await reader.calls == 1)
         let name = try #require(HistorySource.screenshot(shot).tagCacheName)
         let ocrName = try #require(HistorySource.screenshot(shot).cacheName)
-        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: folder.path)) == [name, ocrName])
-        model.query = "wordmark"
-        await model.searchTask?.value
-        #expect(model.items.map(\.id) == [.screenshot(shot.id)])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [name])
         let cache = folder.appendingPathComponent(name)
         let data = try Data(contentsOf: cache)
         #expect(data.range(of: Data("ocean".utf8)) == nil)
-        settings.smartSearch = false
-        await model.indexTransition?.value
+        model.query = "wordmark"
         await model.searchTask?.value
-        #expect(model.items.isEmpty && model.remaining == 0 && settings.searchMenuTitle == nil)
-        #expect(FileManager.default.fileExists(atPath: cache.path))
-        #expect(settings.imageSearch)
+        #expect(model.items.isEmpty && model.remaining == 0)
+
+        settings.imageSearch = true
+        await settle()
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: folder.path)) == [name, ocrName])
+        #expect(model.items.map(\.id) == [.screenshot(shot.id)])
+        settings.smartSearch = false
+        await settle()
+        #expect(model.items.map(\.id) == [.screenshot(shot.id)])
+        #expect(!model.monitoring && settings.searchMenuTitle != nil)
         model.query = "海边"
+        await model.searchTask?.value
+        #expect(model.items.isEmpty && model.remaining == 0)
+        #expect(FileManager.default.fileExists(atPath: cache.path))
+
         settings.smartSearch = true
-        await model.indexTransition?.value
-        await model.screenshotSync?.value
-        for _ in 0..<100 where model.items.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        await settle()
+        #expect(model.items.count == 1)
+        model.query = "wordmark"
+        await model.searchTask?.value
+        #expect(model.items.count == 1)
+        settings.imageSearch = false
+        await settle()
+        #expect(model.items.isEmpty && model.remaining == 0)
+        model.query = "海边"
+        await model.searchTask?.value
         #expect(model.items.count == 1)
         #expect(await reader.calls == 1)
         try await store.markRedactionSource(shot.id)
@@ -179,6 +194,12 @@ struct SmartImageSearchTests {
         #expect(links.hits.isEmpty && links.remaining == 0)
         let textOnly = try await index.search("海边", entries: [entry], screenshots: [shot])
         #expect(textOnly.hits.isEmpty)
+        let labelOnly = try await index.search(entry.label, entries: [entry], screenshots: [shot])
+        #expect(labelOnly.hits.isEmpty)
+        let disabled = try await index.search("printed", entries: [entry], screenshots: [shot], imageText: false, smart: true)
+        #expect(disabled.hits.isEmpty)
+        let ocrOnly = try await index.search("printed", entries: [entry], screenshots: [shot])
+        #expect(ocrOnly.hits.count == 2)
         await index.stop()
         let reopened = HistorySearch(directory: folder, key: key, automaticBudget: false) { _ in
             Issue.record("Enabling OCR alone should reuse its own cache")

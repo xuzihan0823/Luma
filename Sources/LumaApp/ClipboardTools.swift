@@ -37,8 +37,13 @@ final class ClipboardSettings: ObservableObject {
         }
     }
 
-    var globalSearchEnabled: Bool { smartSearch && imageSearch }
+    var globalSearchEnabled: Bool { smartSearch || imageSearch }
     var searchAvailable: Bool { history || globalSearchEnabled }
+
+    var availableFilters: [HistoryFilter] {
+        guard history else { return [] }
+        return HistoryFilter.allCases.filter { $0 != .images || smartSearch }
+    }
 
     var searchTitle: String {
         globalSearchEnabled ? L10n.text("全局智能搜索") : L10n.text("剪贴板历史")
@@ -113,18 +118,18 @@ struct ClipboardSettingsSection: View {
         Section {
             Toggle(isOn: $settings.smartSearch) {
                 Text(L10n.text("智能识图"))
-                Text(L10n.text("在本机为历史中的每张截图和剪贴板图片分类一次，可按“海边”“猫咪”等关键词搜索。"))
+                Text(L10n.text("在本机为每张截图和剪贴板图片分类一次。关闭后，无法按场景或物体搜索图片。"))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Toggle(isOn: $settings.imageSearch) {
                 Text(L10n.text("图片文字搜索"))
-                Text(L10n.text("使用本机文字识别（OCR）扫描历史中的截图和剪贴板图片，可按图中文字搜索。"))
+                Text(L10n.text("在本机用文字识别（OCR）扫描图片。关闭后，无法在全局搜索中查找图中文字。"))
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
             Text(L10n.text("全局智能搜索"))
         } footer: {
-            Text(L10n.text("两项同时开启后，才能使用全局智能搜索。关闭任一项可降低内存占用，此时仅可使用截图历史和已开启的剪贴板历史。"))
+            Text(L10n.text("两项可独立开关，关闭可降低内存占用。两项都关闭时，仍可查看截图历史。若已开启剪贴板历史，还可搜索复制的文本、链接和文件名。"))
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
