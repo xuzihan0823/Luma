@@ -157,3 +157,17 @@ func ocrWorkerRestartsOnceAfterFault(fault: String) async throws {
     #expect(OCRLanguageRecovery.needsRead(text, tile: tile, lines: []))
     #expect(!OCRLanguageRecovery.needsRead(text, tile: tile, lines: [sampleLine]))
 }
+
+@Test func unusedStartupPrimerExpiresAndCanRestartForCapture() async throws {
+    let program = try fixture("/bin/cat \"$0.reply\"\nexec /bin/sleep 5", reply: .ready)
+    defer { try? FileManager.default.removeItem(at: program.deletingLastPathComponent()) }
+    let worker = VisionWorker(executable: program, idleDelay: .milliseconds(100), primeDelay: .milliseconds(150))
+    _ = try await worker.exchange(.prime)
+    #expect(await worker.running)
+    try await Task.sleep(for: .milliseconds(350))
+    #expect(await !worker.running)
+    await worker.prepareForCapture()
+    #expect(await worker.running)
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(await !worker.running)
+}

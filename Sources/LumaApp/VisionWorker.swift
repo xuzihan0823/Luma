@@ -36,6 +36,7 @@ actor VisionWorker {
 
     private let executable: URL?
     private let idleDelay: Duration
+    private let primeDelay: Duration
     private let timeout: Duration
     private let recoveryTimeout: Duration
     private var connection: Connection?
@@ -44,13 +45,14 @@ actor VisionWorker {
     var running: Bool { connection?.process.isRunning == true }
 
     init(executable: URL? = Bundle.main.executableURL, idleDelay: Duration = .seconds(20),
-         timeout: Duration = .seconds(8), recoveryTimeout: Duration = .milliseconds(1200), background: Bool = false) {
+         primeDelay: Duration = .seconds(60), timeout: Duration = .seconds(8), recoveryTimeout: Duration = .milliseconds(1200), background: Bool = false) {
         self.background = background
         queue = DispatchSerialQueue(label: "com.clipforge.vision-worker", qos: background ? .utility : .userInitiated)
         self.timeout = timeout
         self.recoveryTimeout = recoveryTimeout
         self.executable = executable
         self.idleDelay = idleDelay
+        self.primeDelay = primeDelay
     }
 
     func stop() {
@@ -64,16 +66,16 @@ actor VisionWorker {
     // An unused speculative warm-up must expire too.
     func prepareForCapture() {
         if running {
-            if expiry != nil { scheduleExpiry() }
+            scheduleExpiry()
             return
         }
         _ = try? exchange(.prime)
         if running { scheduleExpiry() }
     }
 
-    private func scheduleExpiry() {
+    private func scheduleExpiry(after delay: Duration? = nil) {
         expiry?.cancel()
-        expiry = Task { [weak self, idleDelay] in
+        expiry = Task { [weak self, idleDelay = delay ?? idleDelay] in
             try? await Task.sleep(for: idleDelay)
             guard !Task.isCancelled else { return }
             await self?.expire()
@@ -133,9 +135,9 @@ actor VisionWorker {
             try VisionPipe.write(request, to: connection.input)
             let reply = try receive(request, from: connection.output)
             try Task.checkCancellation()
-            // Never evict the startup detector before the first user request.
+            // Give the startup detector a longer, bounded first-use window.
             if case .prime = request {
-                if case .failed = reply { stop() }
+                if case .failed = reply { stop() } else { scheduleExpiry(after: primeDelay) }
                 return reply
             }
             // Vision retains model and image buffers. Recycle even during continuous backfill.
