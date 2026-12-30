@@ -115,7 +115,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
             guard let self, self.search === search, self.imageSearchEnabled else { return }
             self.screenshotsChanged()
             if self.settings.history && self.revision > 0 {
-                await search.synchronize(clips: self.entries, enabled: self.textEnabled, smart: self.smartEnabled,
+                await search.synchronize(clips: self.entries, worker: self.worker, enabled: self.textEnabled, smart: self.smartEnabled,
                                          busy: self.foregroundBusy, notify: self.indexChanged)
             }
         }
@@ -126,6 +126,8 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         smartEnabled = false
         screenshotSync?.cancel()
         Task { [search] in await search.stop() }
+        importTask?.cancel()
+        importing = false
         monitor?.cancel()
         monitor = nil
         window?.close()
@@ -157,11 +159,11 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
             message = nil
             if hasQuery && previous != entries { updateSearch() }
             func imageIDs(_ items: [ClipboardEntry]) -> Set<UUID> {
-                Set(items.compactMap { if case .png = $0.content { $0.id } else { nil } })
+                Set(items.compactMap { if $0.content.isImage { $0.id } else { nil } })
             }
             let opening = if case .open = action { true } else { false }
             if opening || imageIDs(previous) != imageIDs(entries) {
-                await search.synchronize(clips: entries, enabled: textEnabled, smart: smartEnabled,
+                await search.synchronize(clips: entries, worker: worker, enabled: textEnabled, smart: smartEnabled,
                                          busy: foregroundBusy, notify: indexChanged)
             }
         } catch is CancellationError {
@@ -338,9 +340,21 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
+    func thumbnail(for id: UUID) async -> CGImage? {
+        await worker.thumbnail(for: id)
+    }
+
     private func choose(_ item: ClipboardEntry) {
-        guard settings.history, entries.contains(where: { $0.id == item.id }) else { return }
-        guard ClipboardFormat.write(item.content, to: board) else {
+        guard settings.history, !importing, entries.contains(where: { $0.id == item.id }) else { return }
+        if item.content.isImage {
+            loadImage(item, action: nil)
+        } else {
+            write(item.content)
+        }
+    }
+
+    private func write(_ content: ClipContent) {
+        guard ClipboardFormat.write(content, to: board) else {
             message = L10n.text("无法写入系统剪贴板。")
             return
         }
@@ -357,16 +371,28 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func reuse(_ entry: ClipboardEntry, action: HistoryReuseAction) {
-        guard case .png(let data) = entry.content, let onImage, !importing else { return }
+        guard entry.content.isImage, onImage != nil, !importing else { return }
+        loadImage(entry, action: action)
+    }
+
+    private func loadImage(_ entry: ClipboardEntry, action: HistoryReuseAction?) {
         importing = true
-        importTask = Task { [weak self] in
+        let change = board.changeCount
+        importTask = Task { [weak self, worker] in
+            defer { if !Task.isCancelled { self?.importing = false } }
             do {
-                try await onImage(data, action)
-                if !Task.isCancelled { self?.window?.close() }
+                let data = try await worker.imageData(for: entry.id)
+                guard let self, !Task.isCancelled, self.settings.history,
+                      self.entries.contains(where: { $0.id == entry.id }) else { return }
+                if let action {
+                    try await self.onImage?(data, action)
+                    if !Task.isCancelled { self.window?.close() }
+                } else if self.board.changeCount == change {
+                    self.write(.png(data))
+                }
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.importing = false
-                self?.message = L10n.text("无法将图片加入截图历史。")
+                self?.message = action == nil ? L10n.text("无法写入系统剪贴板。") : L10n.text("无法将图片加入截图历史。")
             }
         }
     }
@@ -375,14 +401,14 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
 extension ClipboardEntry {
     var label: String {
         switch content {
-        case .png: L10n.text("图片")
+        case .png, .storedPNG: L10n.text("图片")
         case .files(let files): files.map(\.lastPathComponent).joined(separator: " · ")
         case .text(let text), .link(let text): text
         }
     }
     var symbol: String {
         switch content {
-        case .png: "photo"
+        case .png, .storedPNG: "photo"
         case .files: "doc"
         case .text: "text.alignleft"
         case .link: "link"

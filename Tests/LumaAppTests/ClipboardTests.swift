@@ -197,3 +197,49 @@ struct ClipboardTests {
         #expect(snapshot?.entries.count == 2)
     }
 }
+
+extension ClipboardTests {
+    @Test func lazyImageCopyThumbnailReuseAndCancellation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let settings = ClipboardSettings(defaults: defaults)
+        settings.history = true
+        let worker = ClipboardWorker(directory: root, key: SymmetricKey(size: .bits256))
+        let model = ClipboardController(settings: settings, board: board, worker: worker,
+                                        search: HistorySearch(directory: root.appendingPathComponent("Search")))
+        await model.apply(.open)
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 200, pixelsHigh: 250,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let data = try #require(bitmap.representation(using: .png, properties: [:]))
+        #expect(ClipboardFormat.write(.png(data), to: board))
+        await model.poll()
+        let entry = try #require(model.entries.first)
+        let hit = HistoryHit(source: .clipboard(entry), excerpt: "")
+        #expect(entry.content == .storedPNG(size: data.count, digest: Data(SHA256.hash(data: data))))
+        let small = try #require(await model.thumbnail(for: entry.id))
+        #expect(max(small.width, small.height) <= 100)
+        #expect(ClipboardFormat.write(.text("placeholder"), to: board))
+        model.choose(hit)
+        #expect(ClipboardFormat.write(.text("newer"), to: board))
+        await model.importTask?.value
+        #expect(ClipboardFormat.read(board) == .text("newer"))
+        model.choose(hit)
+        await model.importTask?.value
+        #expect(ClipboardFormat.read(board) == .png(data))
+        var reused: Data?
+        model.onImage = { bytes, _ in reused = bytes }
+        model.reuse(entry, action: .pin)
+        await model.importTask?.value
+        #expect(reused == data)
+        await model.apply(.delete([entry.id]))
+        #expect(await model.thumbnail(for: entry.id) == nil)
+    }
+}

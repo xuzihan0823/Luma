@@ -287,8 +287,8 @@ struct ClipboardPanel: View {
                 HStack(spacing: 10) {
                     switch hit.source {
                     case .clipboard(let entry):
-                        if case .png(let data) = entry.content {
-                            ClipThumbnail(data: data).frame(width: 44, height: 40)
+                        if entry.content.isImage {
+                            ClipThumbnail(model: model, id: entry.id).frame(width: 44, height: 40)
                         } else {
                             Image(systemName: entry.symbol).font(.title3).foregroundStyle(.secondary).frame(width: 32)
                         }
@@ -321,7 +321,7 @@ struct ClipboardPanel: View {
             case .screenshot(let asset):
                 actions(L10n.text("截图历史")) { model.performScreenshotAction(asset, action: $0) }
             case .clipboard(let entry):
-                if case .png = entry.content {
+                if entry.content.isImage {
                     actions(L10n.text("加入截图历史并…")) { model.reuse(entry, action: $0) }
                 }
                 icon(entry.favorite ? "star.fill" : "star", entry.favorite ? L10n.text("取消收藏") : L10n.text("收藏")) {
@@ -390,21 +390,17 @@ private struct SpotlightGlassSurface<S: InsettableShape>: ViewModifier {
 }
 
 private struct ClipThumbnail: View {
-    let data: Data
+    let model: ClipboardController
+    let id: UUID
     @State private var preview: CGImage?
     var body: some View {
         Group {
             if let preview { Image(decorative: preview, scale: 2).resizable().scaledToFit() }
             else { Image(systemName: "photo") }
         }
-        .task {
-            let result = await Task.detached(priority: .utility) {
-                guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil as CGImage? }
-                return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 100
-                ] as CFDictionary)
-            }.value
+        .task(id: id) {
+            preview = nil
+            let result = await model.thumbnail(for: id)
             if !Task.isCancelled { preview = result }
         }
     }

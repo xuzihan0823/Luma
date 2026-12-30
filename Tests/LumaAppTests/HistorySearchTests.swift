@@ -26,12 +26,12 @@ private actor SearchReader {
 private actor ReadCounter {
     private(set) var reads = 0
 
-    func read(_ source: HistorySource) throws -> String {
+    func read(_ source: HistorySource, worker: ClipboardWorker) async throws -> String {
         reads += 1
         switch source {
         case .screenshot(let asset): return try VisionOCRService.indexText(file: asset.fileURL, png: nil, progress: {})
         case .clipboard(let entry):
-            guard case .png(let data) = entry.content else { throw OCRServiceError.unreadableImage }
+            let data = try await worker.imageData(for: entry.id)
             return try VisionOCRService.indexText(file: nil, png: data, progress: {})
         }
     }
@@ -74,7 +74,7 @@ struct HistorySearchTests {
         let worker = ClipboardWorker(directory: root.appendingPathComponent("Clips"), key: key)
         let reader = ReadCounter()
         let index = HistorySearch(classifier: { _ in [] }, directory: directory, key: key, automaticBudget: false) {
-            try await reader.read($0)
+            try await reader.read($0, worker: worker)
         }
         let model = ClipboardController(settings: settings, board: board, worker: worker, store: store,
                                         search: index)
@@ -116,7 +116,7 @@ struct HistorySearchTests {
             let bytes = try Data(contentsOf: url)
             #expect(bytes.range(of: Data("Docker".utf8)) == nil)
         }
-        let reopened = HistorySearch(directory: directory, key: key, automaticBudget: false) { try await reader.read($0) }
+        let reopened = HistorySearch(directory: directory, key: key, automaticBudget: false) { try await reader.read($0, worker: worker) }
         await reopened.synchronize(clips: model.entries, busy: { false }, notify: {})
         await reopened.synchronize(screenshots: [shot], busy: { false }, notify: {})
         await reopened.waitUntilIdle()
@@ -181,7 +181,7 @@ struct HistorySearchTests {
         let key = SymmetricKey(size: .bits256)
         let directory = root.appendingPathComponent("Search")
         let smartIndex = HistorySearch(classifier: { _ in ["cat"] }, directory: directory,
-                                       key: key, automaticBudget: false) { try await reader.read($0) }
+                                       key: key, automaticBudget: false) { try await reader.read($0, worker: worker) }
         let model = ClipboardController(settings: settings, board: board, worker: worker, store: store,
             search: settings.smartSearch ? smartIndex : HistorySearch(directory: directory, key: key, automaticBudget: false))
         settings.onChange = { [weak model] in model?.applyImageSearchSetting() }
@@ -301,7 +301,7 @@ struct HistorySearchTests {
         let url = cache.appendingPathComponent(name)
         let encrypted = try AES.GCM.seal(Data("cached keyword".utf8), using: key, authenticating: Data(name.utf8))
         try encrypted.combined?.write(to: url)
-        await model.apply(.delete(Set(model.entries.filter { if case .png = $0.content { true } else { false } }.map(\.id))))
+        await model.apply(.delete(Set(model.entries.filter { $0.content.isImage }.map(\.id))))
         settings.imageSearch = true
         await model.indexTransition?.value
         await model.screenshotSync?.value

@@ -8,7 +8,7 @@ enum HistoryFilter: CaseIterable, Sendable {
     func includes(_ entry: ClipboardEntry) -> Bool {
         switch self {
         case .favorites: return entry.favorite
-        case .images: if case .png = entry.content { return true }
+        case .images: return entry.content.isImage
         case .links: if case .link = entry.content { return true }
         case .files: if case .files = entry.content { return true }
         }
@@ -47,7 +47,7 @@ enum HistorySource: Sendable, Identifiable {
     fileprivate var cacheStem: String? {
         switch self {
         case .clipboard(let item):
-            guard case .png = item.content else { return nil }
+            guard item.content.isImage else { return nil }
             return "clip-\(item.id)"
         case .screenshot(let asset):
             guard asset.hasRedactedExport != true, let url = asset.fileURL else { return nil }
@@ -111,6 +111,7 @@ actor HistorySearch {
     private var waiting = false
     private var stopped = false
     private var helper: VisionWorker?
+    private var clipboard: ClipboardWorker?
 
     init(classifier: Classifier? = nil, directory: URL = AssetStore.defaultRootURL.deletingLastPathComponent().appendingPathComponent("Search"),
          key: SymmetricKey? = nil, automaticBudget: Bool = true, reader: Reader? = nil) {
@@ -128,9 +129,13 @@ actor HistorySearch {
         switch source {
         case .screenshot(let asset): file = asset.fileURL; png = nil
         case .clipboard(let entry):
-            guard case .png(let data) = entry.content else { throw OCRServiceError.unreadableImage }
+            guard let clipboard else { throw OCRServiceError.unreadableImage }
             file = nil
-            png = data
+            png = try await clipboard.imageData(for: entry.id)
+            try Task.checkCancellation()
+            guard !stopped, let name = classify ? source.tagCacheName : source.cacheName, live[name] != nil else {
+                throw CancellationError()
+            }
         }
         let helper = self.helper ?? VisionWorker(idleDelay: .seconds(4), timeout: .seconds(18), background: true)
         self.helper = helper
@@ -157,13 +162,15 @@ actor HistorySearch {
         key = nil
         await helper?.stop()
         helper = nil
+        clipboard = nil
     }
 
     func waitUntilIdle() async { await runner?.value }
 
-    func synchronize(clips: [ClipboardEntry]? = nil, screenshots: [CaptureAsset]? = nil,
+    func synchronize(clips: [ClipboardEntry]? = nil, worker: ClipboardWorker? = nil, screenshots: [CaptureAsset]? = nil,
                      enabled: Bool = true, smart: Bool = false, busy: @escaping Busy, notify: @escaping Notify) {
         guard !stopped, !Task.isCancelled else { return }
+        if clips != nil { clipboard = worker }
         let prefix = clips != nil ? "clip-" : "shot-"
         let sources = clips?.map(HistorySource.clipboard) ?? (screenshots ?? []).map(HistorySource.screenshot)
         // A settings change replaces this actor. Restore only enabled indexes, but
@@ -329,8 +336,8 @@ actor HistorySearch {
         var hash = SHA256()
         switch source {
         case .clipboard(let entry):
-            guard case .png(let png) = entry.content else { throw OCRServiceError.unreadableImage }
-            hash.update(data: png)
+            guard case .storedPNG(_, let digest) = entry.content else { throw OCRServiceError.unreadableImage }
+            return digest
         case .screenshot(let asset):
             guard let url = asset.fileURL, url.isFileURL,
                   (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
@@ -416,14 +423,14 @@ actor HistorySearch {
             guard filter?.includes(entry) != false else { continue }
             let source = HistorySource.clipboard(entry)
             // In OCR-only search the generic “Image” label is not recognized text.
-            if case .png = entry.content, useText && !useTags {
+            if entry.content.isImage, useText && !useTags {
                 lookup(source)
                 continue
             }
             let label = filter == .images ? "\(entry.label) · \(entry.date.formatted(dateFormat))" : entry.label
             if let hit = HistoryHit.match(source, text: label, query: query) {
                 batch.hits.append(hit)
-            } else if useIndex, case .png = entry.content {
+            } else if useIndex, entry.content.isImage {
                 lookup(source)
             }
         }

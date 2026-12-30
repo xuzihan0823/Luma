@@ -76,6 +76,7 @@ enum ClipboardFormat {
             let item = NSPasteboardItem()
             guard item.setString(link, forType: .URL), item.setString(link, forType: .string) else { return false }
             objects = [item]
+        case .storedPNG: return false
         case .png(let data):
             let item = NSPasteboardItem()
             guard item.setData(data, forType: .png) else { return false }
@@ -88,6 +89,41 @@ enum ClipboardFormat {
 
 actor ClipboardWorker {
     private var history: ClipboardHistory?
+    private var thumbnails: [UUID: CGImage] = [:]
+
+    func imageData(for id: UUID) throws -> Data {
+        try Task.checkCancellation()
+        guard let history else { throw ClipboardHistory.Failure.invalidArchive }
+        let data = try history.imageData(for: id)
+        try Task.checkCancellation()
+        return data
+    }
+
+    func thumbnail(for id: UUID) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        if let cached = thumbnails[id] { return cached }
+        // Serialize decoding and copy into a small bitmap so ImageIO cannot
+        // keep the full PNG alive in a lazy data provider.
+        return autoreleasepool {
+            guard let png = try? imageData(for: id),
+                  let source = CGImageSourceCreateWithData(png as CFData, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                      kCGImageSourceCreateThumbnailFromImageAlways: true,
+                      kCGImageSourceThumbnailMaxPixelSize: 100,
+                      kCGImageSourceShouldCacheImmediately: true
+                  ] as CFDictionary), !Task.isCancelled,
+                  let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let ctx = CGContext(data: nil, width: image.width, height: image.height,
+                      bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            guard let result = ctx.makeImage(), !Task.isCancelled else { return nil }
+            if thumbnails.count >= 16, let first = thumbnails.keys.first { thumbnails[first] = nil }
+            thumbnails[id] = result
+            return result
+        }
+    }
+
     private var revision = 0
     struct Snapshot: Sendable {
         let revision: Int
@@ -110,6 +146,7 @@ actor ClipboardWorker {
         try Task.checkCancellation()
         switch action {
         case .open:
+            thumbnails.removeAll()
             let files: [String]
             do { files = try FileManager.default.contentsOfDirectory(atPath: directory.path) }
             catch CocoaError.fileReadNoSuchFile { files = [] }
@@ -130,6 +167,10 @@ actor ClipboardWorker {
             try history?.record(value, days: days, limit: limit)
         }
         guard let history else { return nil }
+        if !thumbnails.isEmpty {
+            let live = Set(history.entries.map(\.id))
+            thumbnails = thumbnails.filter { live.contains($0.key) }
+        }
         revision += 1
         return Snapshot(revision: revision, entries: history.entries)
     }
