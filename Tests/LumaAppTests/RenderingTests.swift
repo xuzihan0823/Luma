@@ -413,3 +413,16 @@ func deferredPreview(horizontal: Bool) async throws {
     #expect((image.dataProvider?.data as Data?) == (final.dataProvider?.data as Data?))
     #expect((paused.dataProvider?.data as Data?) == (final.dataProvider?.data as Data?))
 }
+
+@Test("An unprofiled device RGB capture still exports without inventing an ICC profile")
+func unprofiledLongPNG() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try StreamingPNG.write(to: url, width: 40, height: 5, space: CGColorSpaceCreateDeviceRGB()) { ctx, _ in
+        ctx.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 5))
+    }
+    let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    #expect(try pixel(image, x: 20, y: 2) == [255, 0, 0, 255])
+}

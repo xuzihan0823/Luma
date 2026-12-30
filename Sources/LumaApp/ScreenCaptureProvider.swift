@@ -184,7 +184,11 @@ struct ScreenCaptureProvider: CaptureProvider {
                 let id = UUID()
                 try FileManager.default.createDirectory(at: assetDirectory, withIntermediateDirectories: true)
                 let url = AssetStore.stagingURL(in: assetDirectory, for: id)
-                try StreamingPNG.writeHorizontal(raster, to: url)
+                do {
+                    try StreamingPNG.writeHorizontal(raster, to: url)
+                } catch is RedactionRendererError {
+                    throw CaptureError.unavailable(L10n.text("无法写入 PNG 文件。"))
+                }
                 return CaptureAsset(id: id, mode: mode, pixelWidth: raster.width, pixelHeight: raster.height,
                                     scale: outcome.scale, fileURL: url)
             }

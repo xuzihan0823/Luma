@@ -47,9 +47,9 @@ enum StreamingPNG {
         try chunk("IHDR", dimensions + Data([8, 6, 0, 0, 0]))
         if space.name as String? == CGColorSpace.sRGB as String {
             try chunk("sRGB", Data([0]))
-        } else {
-            // ScreenCaptureKit can supply a display profile, including Display P3.
-            guard let profile = space.copyICCData() as Data? else { throw failure }
+        } else if let profile = space.copyICCData() as Data? {
+            // Preserve display profiles (including P3). Device RGB with no
+            // profile stays untagged instead of assigning a different gamut.
             var length = compressBound(uLong(profile.count))
             var compressed = [UInt8](repeating: 0, count: Int(length))
             let status = profile.withUnsafeBytes { source in
