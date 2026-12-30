@@ -34,3 +34,6 @@ const uint8_t *luma_stitch_finish_horizontal(LumaStitch *session, uint64_t gener
                                             int32_t width, int32_t height);
 bool luma_transpose_rows(const uint8_t *input, size_t length, size_t height, size_t top,
                          uint8_t *output, size_t capacity);
+// Last successful preview, or NULL and zero. Neither buffer may overlap the other.
+bool luma_stitch_preview(LumaStitch *session, uint64_t generation, uint8_t *rgba, size_t length,
+                         size_t width, size_t height, const uint8_t *previous, size_t previous_length);

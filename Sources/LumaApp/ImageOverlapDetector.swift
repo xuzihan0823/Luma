@@ -18,6 +18,7 @@ struct LongCaptureProcessor: Sendable {
         let horizontal: Bool
         fileprivate let pendingFrame: CGImage?
         fileprivate let confirmedEnd: Bool
+        let previewPending: Bool
 
         var length: Int { horizontal ? width : height }
         var lengthMultiplier: Double { Double(length) / Double(frameLength) }
@@ -50,8 +51,12 @@ struct LongCaptureProcessor: Sendable {
         return try await session.push(image, previous: nil)
     }
 
-    func sample(_ frame: CGImage, previous: Canvas) async throws -> Update {
-        try await previous.session.push(frame, previous: previous)
+    func sample(_ frame: CGImage, previous: Canvas, previewRequested: Bool = true) async throws -> Update {
+        try await previous.session.push(frame, previous: previous, previewRequested: previewRequested)
+    }
+
+    func preview(_ canvas: Canvas) async throws -> CGImage {
+        try await canvas.session.render(canvas, preview: true)
     }
 
     func seedForAxisChange(_ canvas: Canvas) async throws -> CGImage {
@@ -137,6 +142,7 @@ private actor StitchSession {
     private let scale: Double
     private let colorSpace: CGColorSpace
     private var nextGeneration: UInt64 = 0
+    private var previewBytes: CFData?
     private var finalized: (request: UInt64, raster: LongCaptureRaster)?
 
     init(image: CGImage, scale: Double, horizontal: Bool) throws {
@@ -182,14 +188,16 @@ private actor StitchSession {
         let frameLength = horizontal ? width : height
         let length = Int(horizontal ? step.width : step.height)
         let pending = !step.rejected && (position < 0 || position + frameLength > length)
+        let dirty = step.changed || previous?.previewPending == true
         let canvas = LongCaptureProcessor.Canvas(
             session: self, generation: nextGeneration, width: Int(step.width), height: Int(step.height),
             scale: scale, position: position, frameLength: frameLength,
             maxLength: maxLength, horizontal: horizontal, pendingFrame: pending ? image : nil,
-            confirmedEnd: pending && previous?.pendingFrame != nil && previous?.position == position
+            confirmedEnd: pending && previous?.pendingFrame != nil && previous?.position == position,
+            previewPending: dirty && !previewRequested
         )
         let moved = step.changed || position != previous?.position
-        let preview = step.changed && previewRequested ? try render(canvas, preview: true) : nil
+        let preview = dirty && previewRequested ? try render(canvas, preview: true) : nil
         return .init(canvas: canvas, motion: step.rejected ? .noMatch : (moved ? .moved : .unchanged),
                      preview: preview, prepended: step.prepended)
     }
@@ -221,6 +229,7 @@ private actor StitchSession {
         guard let bytes else { throw CaptureError.unavailable(L10n.text("无法生成长截图。")) }
         let raster = LongCaptureRaster(width: selected.width, height: selected.height, horizontal: horizontal,
                                        space: colorSpace, storage: bytes, owner: handle)
+        previewBytes = nil
         finalized = (canvas.generation, raster)
         return raster
     }
@@ -235,9 +244,17 @@ private actor StitchSession {
             throw CaptureError.unavailable(L10n.text("长截图超出当前内存上限。"))
         }
         CFDataSetLength(data, w * h * 4)
-        guard luma_stitch_render(handle.pointer, canvas.generation, CFDataGetMutableBytePtr(data),
-                                 CFDataGetLength(data), Int32(w), Int32(h)),
-              let provider = CGDataProvider(data: data) else {
+        let ok: Bool
+        if preview {
+            ok = luma_stitch_preview(handle.pointer, canvas.generation, CFDataGetMutableBytePtr(data),
+                                     CFDataGetLength(data), w, h, previewBytes.flatMap { CFDataGetBytePtr($0) },
+                                     previewBytes.map { CFDataGetLength($0) } ?? 0)
+            previewBytes = ok ? data : nil
+        } else {
+            ok = luma_stitch_render(handle.pointer, canvas.generation, CFDataGetMutableBytePtr(data),
+                                    CFDataGetLength(data), Int32(w), Int32(h))
+        }
+        guard ok, let provider = CGDataProvider(data: data) else {
             throw CaptureError.unavailable(L10n.text("无法生成长截图。"))
         }
         return try makeImage(provider: provider, width: w, height: h, preview: preview)

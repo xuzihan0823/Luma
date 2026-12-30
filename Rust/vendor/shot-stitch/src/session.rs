@@ -50,6 +50,10 @@ impl Stitcher {
         self.long.limit_hit
     }
 
+    pub fn reusable_lengths(&self, viewport: usize) -> [usize; 2] {
+        self.long.reusable_lengths(viewport)
+    }
+
     pub fn checkpoint(&mut self) -> Checkpoint {
         self.long.commit();
         let pixels = self.long.take_pixels();

@@ -20,6 +20,8 @@ struct LongCaptureOutcome {
 
 @MainActor
 final class ManualLongCaptureController: NSObject, NSWindowDelegate {
+    private var nextPreview = ContinuousClock.now
+    private var scrollOnPreview = false
     private var lastMovement = ContinuousClock.now
 
     private var borderPanel: NSPanel?
@@ -94,6 +96,7 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
         canvas = initial.canvas
         consecutiveMismatches = 0
         viewModel.scrollEdge = .bottom
+        scrollOnPreview = false
         updatePreview(initial)
         setStatus(.capturing)
     }
@@ -108,7 +111,7 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
     private func updatePreview(_ update: LongCaptureProcessor.Update) {
         let canvas = update.canvas
         if let image = update.preview {
-            viewModel.previewImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+            showPreview(image)
         }
         viewModel.horizontal = canvas.horizontal
         viewModel.pixelWidth = canvas.width
@@ -117,6 +120,23 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
         let range = canvas.viewport
         viewModel.viewportStart = range.start
         viewModel.viewportEnd = range.end
+    }
+
+    private func showPreview(_ image: CGImage) {
+        nextPreview = .now + .milliseconds(100)
+        viewModel.previewImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        if scrollOnPreview {
+            viewModel.scrollPulse += 1
+            scrollOnPreview = false
+        }
+    }
+
+    private func flushPausedPreview() {
+        guard let canvas, canvas.previewPending else { return }
+        activeTask = Task { [weak self, processor] in
+            guard let image = try? await processor.preview(canvas), !Task.isCancelled else { return }
+            self?.showPreview(image)
+        }
     }
 
     // MARK: - Live Polling Loop
@@ -131,6 +151,7 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
                 guard let self, !Task.isCancelled, self.continuation != nil, !self.viewModel.isPaused else { break }
                 let start = ContinuousClock.now
                 await self.sampleAndStitchNextFrame()
+                if self.viewModel.isPaused { break }
                 // One frame in flight. Include capture and matching in the interval.
                 let active = start - self.lastMovement < .seconds(1) && self.viewModel.state != .warning
                 deadline = start + (active ? .milliseconds(50) : .milliseconds(160))
@@ -145,11 +166,16 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
             let captured = try await captureFrame()
             try Task.checkCancellation()
             guard let previous = canvas else { return }
-            let update = try await processor.sample(captured.image, previous: previous)
+            let update = try await processor.sample(captured.image, previous: previous, previewRequested: .now >= nextPreview)
             // Reset, pause, cancel and finish each cancel the owning task before
             // replacing it. No await is permitted between this check and commit.
             try Task.checkCancellation()
             canvas = update.canvas
+            if update.canvas.length > previous.length {
+                viewModel.scrollEdge = update.prepended ? .top : .bottom
+                scrollOnPreview = true
+            }
+            if update.motion == .moved || update.preview != nil { updatePreview(update) }
             switch update.motion {
             case .unchanged:
                 if consecutiveMismatches > 0 || viewModel.state == .warning {
@@ -164,6 +190,7 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
                 }
 
             case .limitReached:
+                flushPausedPreview()
                 let limit = previous.maxLength
                 let reason = limit < LongCaptureLimits.maxOutputHeight ? L10n.text("内存安全上限") : L10n.text("长度上限")
                 setStatus(.warning, L10n.text("下一帧将超出\(reason)（\(limit) px），可保存或复制当前结果"), paused: true)
@@ -172,12 +199,7 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
                 viewModel.guide.dismiss()
                 lastMovement = .now
                 consecutiveMismatches = 0
-                if update.canvas.length > previous.length {
-                    viewModel.scrollEdge = update.prepended ? .top : .bottom
-                    viewModel.scrollPulse += 1
-                }
                 setStatus(.capturing)
-                updatePreview(update)
             }
         } catch is CancellationError {
             return
@@ -218,6 +240,7 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
         } else {
             activeTask?.cancel()
             setStatus(.paused, L10n.text("已暂停拼接"), paused: true)
+            flushPausedPreview()
         }
     }
 

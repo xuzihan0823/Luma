@@ -1,6 +1,7 @@
 //! C boundary for a serially owned macOS long capture. Input is borrowed for
 //! one push. Final image storage remain valid for the handle's lifetime.
 mod png;
+mod preview;
 mod thumbnail;
 use shot_image::{Image, buffer};
 use shot_stitch::{Axis, Checkpoint, Config, Edge, Status, Stitcher};
@@ -8,6 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub struct Session {
     stitcher: Stitcher,
+    preview: preview::Preview,
     width: usize,
     height: usize,
     generation: u64,
@@ -47,6 +49,7 @@ impl Session {
         stitcher.set_length_limit(limit as usize);
         Some(Self {
             stitcher,
+            preview: preview::Preview::default(),
             width: w as usize,
             height: h as usize,
             generation: 0,
@@ -63,6 +66,7 @@ impl Session {
         if self.undo.as_ref().is_some_and(|(id, _)| *id == generation) {
             let (_, checkpoint) = self.undo.take().unwrap();
             self.stitcher.rollback(checkpoint);
+            self.preview = preview::Preview::default();
             self.generation = generation;
             return true;
         }
@@ -103,6 +107,11 @@ impl Session {
         }
         let frame = Image::from_pixels(self.width as i32, self.height as i32, pixels).ok()?;
         let old_revision = self.stitcher.revision();
+        let safe = self.stitcher.reusable_lengths(if self.horizontal {
+            self.width
+        } else {
+            self.height
+        });
         self.undo = None;
         self.undo = Some((base, self.stitcher.checkpoint()));
         self.generation = next;
@@ -116,6 +125,9 @@ impl Session {
         }
         let result = result.ok()?;
         let (width, height) = self.stitcher.dimensions();
+        if self.stitcher.revision() != old_revision {
+            self.preview.changed(result.edge, safe);
+        }
         Some(Step {
             width,
             height,

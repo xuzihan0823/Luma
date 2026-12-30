@@ -92,6 +92,22 @@ pub(crate) struct LongImage {
 }
 
 impl LongImage {
+    // Growth replaces at most one old viewport plus the previous restored end.
+    // Backdrop frames may leave that end further inside the canvas.
+    pub fn reusable_lengths(&self, viewport: usize) -> [usize; 2] {
+        let n = self.used.saturating_sub(viewport);
+        let prefix = self.ends[1]
+            .as_ref()
+            .map_or(n, |e| n.min(e.top.max(0) as usize));
+        let suffix = self.ends[0].as_ref().map_or(n, |e| {
+            n.min(
+                self.used
+                    .saturating_sub((e.top + e.frame.height()).max(0) as usize),
+            )
+        });
+        [prefix, suffix]
+    }
+
     pub fn take_pixels(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.pixels)
     }

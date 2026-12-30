@@ -395,3 +395,21 @@ func horizontalStripExport() async throws {
     let decodedBytes = try #require(decoded.data)
     #expect(memcmp(data, decodedBytes, width * height * 4) == 0)
 }
+
+@Test("Throttled previews catch up on a stationary frame and can flush when paused", arguments: [false, true])
+func deferredPreview(horizontal: Bool) async throws {
+    let processor = LongCaptureProcessor()
+    var update = try await processor.begin(image: scrollingFrame(100, horizontal: horizontal), scale: 1, horizontal: horizontal)
+    for offset in stride(from: 160, through: 820, by: 60) {
+        update = try await processor.sample(scrollingFrame(offset, horizontal: horizontal), previous: update.canvas,
+                                            previewRequested: offset != 820)
+    }
+    #expect(update.canvas.previewPending && update.preview == nil)
+    let paused = try await processor.preview(update.canvas)
+    let latest = try await processor.sample(scrollingFrame(820, horizontal: horizontal), previous: update.canvas)
+    let image = try #require(latest.preview)
+    #expect(!latest.canvas.previewPending)
+    let final = try await processor.finish(latest.canvas)
+    #expect((image.dataProvider?.data as Data?) == (final.dataProvider?.data as Data?))
+    #expect((paused.dataProvider?.data as Data?) == (final.dataProvider?.data as Data?))
+}
