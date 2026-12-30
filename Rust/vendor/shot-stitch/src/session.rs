@@ -138,9 +138,9 @@ impl Stitcher {
     }
 
     /// Luma: return packed, native-memory RGBA bytes in the original allocation.
-    /// Horizontal sessions still need display-coordinate transposition.
-    pub fn take_vertical_rgba(&mut self) -> Option<Vec<u32>> {
-        if self.axis != Axis::Vertical || self.long.height() == 0 {
+    /// Horizontal storage is column-major. Transpose only the requested output strips.
+    pub fn take_storage_rgba(&mut self) -> Option<Vec<u32>> {
+        if self.long.height() == 0 {
             return None;
         }
         let empty = Self::new(self.config).ok()?;

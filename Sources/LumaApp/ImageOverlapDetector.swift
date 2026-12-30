@@ -59,12 +59,69 @@ struct LongCaptureProcessor: Sendable {
     }
 
     func finish(_ canvas: Canvas) async throws -> CGImage {
+        try await finishForExport(canvas).image()
+    }
+
+    func finishForExport(_ canvas: Canvas) async throws -> LongCaptureRaster {
         try await canvas.session.finish(canvas)
     }
 }
 
-/// Only this actor calls Rust. A completed vertical CGImage retains the handle
-/// for its immutable backing bytes, even after the UI releases the canvas.
+/// Rust freezes this allocation before publishing it. The handle keeps the bytes
+/// alive and the only public access is read-only, including on concurrent exports.
+final class LongCaptureRaster: @unchecked Sendable {
+    let width: Int
+    let height: Int
+    let horizontal: Bool
+    let colorSpace: CGColorSpace
+    private let storage: UnsafePointer<UInt8>
+    private let owner: AnyObject
+
+    fileprivate init(width: Int, height: Int, horizontal: Bool, space: CGColorSpace,
+                     storage: UnsafePointer<UInt8>, owner: AnyObject) {
+        self.width = width
+        self.height = height
+        self.horizontal = horizontal
+        self.colorSpace = space
+        self.storage = storage
+        self.owner = owner
+    }
+
+    func copyRows(_ rows: Range<Int>, into buffer: UnsafeMutableRawBufferPointer) throws {
+        guard horizontal, rows.lowerBound >= 0, rows.upperBound <= height,
+              buffer.count == rows.count * width * 4,
+              luma_transpose_rows(storage, width * height * 4, height, rows.lowerBound,
+                                  buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count) else {
+            throw CaptureError.unavailable(L10n.text("无法生成长截图。"))
+        }
+    }
+
+    func image() throws -> CGImage {
+        try Task.checkCancellation()
+        let size = width * height * 4
+        let provider: CGDataProvider?
+        if horizontal {
+            // Only explicit bitmap consumers need a contiguous transposed image.
+            var bytes = Data(count: size)
+            try bytes.withUnsafeMutableBytes { try copyRows(0..<height, into: $0) }
+            provider = CGDataProvider(data: bytes as CFData)
+        } else {
+            let retained = Unmanaged.passRetained(self)
+            provider = CGDataProvider(dataInfo: retained.toOpaque(), data: storage, size: size) { info, _, _ in
+                if let info { Unmanaged<LongCaptureRaster>.fromOpaque(info).release() }
+            }
+            if provider == nil { retained.release() }
+        }
+        guard let provider, let image = CGImage(width: width, height: height, bitsPerComponent: 8,
+            bitsPerPixel: 32, bytesPerRow: width * 4, space: colorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
+            throw CaptureError.unavailable(L10n.text("无法生成长截图。"))
+        }
+        return image
+    }
+}
+
 private actor StitchSession {
     private final class Handle {
         let pointer: OpaquePointer
@@ -80,7 +137,7 @@ private actor StitchSession {
     private let scale: Double
     private let colorSpace: CGColorSpace
     private var nextGeneration: UInt64 = 0
-    private var finalized: (request: UInt64, generation: UInt64, height: Int)?
+    private var finalized: (request: UInt64, raster: LongCaptureRaster)?
 
     init(image: CGImage, scale: Double, horizontal: Bool) throws {
         width = image.width
@@ -137,13 +194,13 @@ private actor StitchSession {
                      preview: preview, prepended: step.prepended)
     }
 
-    func finish(_ canvas: LongCaptureProcessor.Canvas) throws -> CGImage {
+    func finish(_ canvas: LongCaptureProcessor.Canvas) throws -> LongCaptureRaster {
         try Task.checkCancellation()
         if let finalized {
             guard finalized.request == canvas.generation else {
                 throw CaptureError.unavailable(L10n.text("长截图已完成，无法切换到其他帧。"))
             }
-            return try verticalImage(request: finalized.request, generation: finalized.generation, height: finalized.height)
+            return finalized.raster
         }
         var selected = canvas
         // A blinking tooltip can keep the signature changing after scrolling
@@ -156,27 +213,16 @@ private actor StitchSession {
                 selected = final.canvas
             }
         }
-        if horizontal { return try render(selected, preview: false) }
         try Task.checkCancellation()
-        return try verticalImage(request: canvas.generation, generation: selected.generation, height: selected.height)
-    }
-
-    private func verticalImage(request: UInt64, generation: UInt64, height: Int) throws -> CGImage {
-        guard let bytes = luma_stitch_finish_vertical(handle.pointer, generation, Int32(width), Int32(height)) else {
-            throw CaptureError.unavailable(L10n.text("无法生成长截图。"))
-        }
-        // A confirmed pending edge can advance the Rust generation on first finish.
-        // Remember both IDs so a retry never pushes that frame twice.
-        finalized = (request, generation, height)
-        let owner = Unmanaged.passRetained(handle)
-        guard let provider = CGDataProvider(dataInfo: owner.toOpaque(), data: bytes, size: width * height * 4,
-                                             releaseData: { info, _, _ in
-            if let info { Unmanaged<Handle>.fromOpaque(info).release() }
-        }) else {
-            owner.release()
-            throw CaptureError.unavailable(L10n.text("无法读取长截图像素。"))
-        }
-        return try makeImage(provider: provider, width: width, height: height, preview: false)
+        let w = Int32(selected.width), h = Int32(selected.height)
+        let bytes = horizontal
+            ? luma_stitch_finish_horizontal(handle.pointer, selected.generation, w, h)
+            : luma_stitch_finish_vertical(handle.pointer, selected.generation, w, h)
+        guard let bytes else { throw CaptureError.unavailable(L10n.text("无法生成长截图。")) }
+        let raster = LongCaptureRaster(width: selected.width, height: selected.height, horizontal: horizontal,
+                                       space: colorSpace, storage: bytes, owner: handle)
+        finalized = (canvas.generation, raster)
+        return raster
     }
 
     func render(_ canvas: LongCaptureProcessor.Canvas, preview: Bool) throws -> CGImage {

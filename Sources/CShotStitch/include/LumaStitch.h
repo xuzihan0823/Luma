@@ -28,3 +28,9 @@ bool luma_thumbnail_halve(uint8_t *pixels, size_t length, size_t width, size_t h
 // Premultiplied RGBA8 to PNG Sub-filtered straight-alpha scanlines.
 // Input and output must be disjoint. Output needs one extra byte per row.
 bool luma_png_rows(const uint8_t *input, size_t length, uint8_t *output, size_t capacity, size_t width);
+
+// Finalized column-major RGBA stays immutable until destroy. Copy only a strip at a time.
+const uint8_t *luma_stitch_finish_horizontal(LumaStitch *session, uint64_t generation,
+                                            int32_t width, int32_t height);
+bool luma_transpose_rows(const uint8_t *input, size_t length, size_t height, size_t top,
+                         uint8_t *output, size_t capacity);

@@ -361,3 +361,37 @@ func streamedMaskSeams(size: [Int]) throws {
     }
     #expect(try pixel(image, x: w - 1, y: h - 1)[0] > 245)
 }
+
+@Test("Horizontal PNG streams odd strips from immutable column storage and preserves Display P3")
+func horizontalStripExport() async throws {
+    let width = 333, height = 1031
+    let space = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+    let ctx = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+        bytesPerRow: width * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let data = try #require(ctx.data).assumingMemoryBound(to: UInt8.self)
+    for y in 0..<height {
+        for x in 0..<width {
+            let offset = (y * width + x) * 4
+            data[offset] = UInt8(x % 256)
+            data[offset + 1] = UInt8(y % 256)
+            data[offset + 2] = 31
+            data[offset + 3] = 255
+        }
+    }
+    let processor = LongCaptureProcessor()
+    let seed = try await processor.begin(image: #require(ctx.makeImage()), scale: 2, horizontal: true)
+    let result = try await processor.finishForExport(seed.canvas)
+    let retry = try await processor.finishForExport(seed.canvas)
+    #expect(result === retry)
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try StreamingPNG.writeHorizontal(result, to: url)
+    let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    #expect(image.colorSpace?.name == CGColorSpace.displayP3)
+    let decoded = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+        bytesPerRow: width * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    decoded.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    let decodedBytes = try #require(decoded.data)
+    #expect(memcmp(data, decodedBytes, width * height * 4) == 0)
+}

@@ -4,9 +4,16 @@ import Darwin
 import Foundation
 import zlib
 
-/// The renderer supplies top-to-bottom sRGB strips. Keep one zlib stream across
+/// The renderer supplies top-to-bottom RGBA strips. Keep one zlib stream across
 /// IDAT chunks, and never publish a partial PNG on cancellation or I/O failure.
 enum StreamingPNG {
+    static func writeHorizontal(_ raster: LongCaptureRaster, to url: URL) throws {
+        try write(to: url, width: raster.width, height: raster.height, space: raster.colorSpace) { strip, rows in
+            guard let data = strip.data else { throw RedactionRendererError.unableToCreateOutput }
+            try raster.copyRows(rows, into: .init(start: data, count: strip.bytesPerRow * rows.count))
+        }
+    }
+
     static func write(to url: URL, width: Int, height: Int, space: CGColorSpace,
                       draw: (CGContext, Range<Int>) throws -> Void) throws {
         let failure = RedactionRendererError.unableToCreateOutput
@@ -38,7 +45,20 @@ enum StreamingPNG {
         try file.write(contentsOf: Data([137, 80, 78, 71, 13, 10, 26, 10]))
         let dimensions = bigEndian(UInt32(width)) + bigEndian(UInt32(height))
         try chunk("IHDR", dimensions + Data([8, 6, 0, 0, 0]))
-        try chunk("sRGB", Data([0]))
+        if space.name as String? == CGColorSpace.sRGB as String {
+            try chunk("sRGB", Data([0]))
+        } else {
+            // ScreenCaptureKit can supply a display profile, including Display P3.
+            guard let profile = space.copyICCData() as Data? else { throw failure }
+            var length = compressBound(uLong(profile.count))
+            var compressed = [UInt8](repeating: 0, count: Int(length))
+            let status = profile.withUnsafeBytes { source in
+                compress2(&compressed, &length, source.bindMemory(to: Bytef.self).baseAddress,
+                          uLong(source.count), Z_DEFAULT_COMPRESSION)
+            }
+            guard status == Z_OK else { throw failure }
+            try chunk("iCCP", Data("Display\0\0".utf8) + Data(compressed.prefix(Int(length))))
+        }
 
         // zlib retains the address of z_stream from initialization through end.
         var stream = z_stream()

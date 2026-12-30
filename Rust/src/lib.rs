@@ -1,5 +1,5 @@
 //! C boundary for a serially owned macOS long capture. Input is borrowed for
-//! one push. Final vertical image bytes remain valid for the handle's lifetime.
+//! one push. Final image storage remain valid for the handle's lifetime.
 mod png;
 mod thumbnail;
 use shot_image::{Image, buffer};
@@ -13,6 +13,7 @@ pub struct Session {
     generation: u64,
     undo: Option<(u64, Checkpoint)>,
     finished: Option<Vec<u32>>,
+    horizontal: bool,
 }
 
 #[repr(C)]
@@ -51,6 +52,7 @@ impl Session {
             generation: 0,
             undo: None,
             finished: None,
+            horizontal,
         })
     }
 
@@ -126,20 +128,34 @@ impl Session {
         })
     }
 
-    fn finish_vertical(&mut self, generation: u64, w: i32, h: i32) -> Option<*const u8> {
+    fn finish_storage(
+        &mut self,
+        generation: u64,
+        w: i32,
+        h: i32,
+        horizontal: bool,
+    ) -> Option<*const u8> {
         let count = buffer::pixel_count(w, h).ok()?;
-        if w as usize != self.width || !self.select(generation) {
+        if horizontal != self.horizontal
+            || (if horizontal { h } else { w }) as usize
+                != (if horizontal { self.height } else { self.width })
+            || !self.select(generation)
+        {
             return None;
         }
         if self.finished.is_none() {
-            if self.stitcher.dimensions() != (w, h) || self.stitcher.axis() != Axis::Vertical {
+            if self.stitcher.dimensions() != (w, h) {
                 return None;
             }
             self.undo = None;
-            self.finished = Some(self.stitcher.take_vertical_rgba()?);
+            self.finished = Some(self.stitcher.take_storage_rgba()?);
         }
         let pixels = self.finished.as_ref()?;
         (pixels.len() == count).then(|| pixels.as_ptr().cast())
+    }
+
+    fn finish_vertical(&mut self, generation: u64, w: i32, h: i32) -> Option<*const u8> {
+        self.finish_storage(generation, w, h, false)
     }
 
     fn render(&mut self, generation: u64, rgba: &mut [u8], w: i32, h: i32) -> Option<()> {
@@ -227,6 +243,68 @@ pub unsafe extern "C" fn luma_stitch_finish_vertical(
     .ok()
     .flatten()
     .unwrap_or(std::ptr::null())
+}
+
+/// # Safety
+/// As for vertical finish, but immutable pixels are stored by column.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn luma_stitch_finish_horizontal(
+    session: *mut Session,
+    generation: u64,
+    w: i32,
+    h: i32,
+) -> *const u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        unsafe { session.as_mut() }?.finish_storage(generation, w, h, true)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(std::ptr::null())
+}
+
+/// # Safety
+/// The input and output must be disjoint, valid for their given byte lengths.
+/// Only read the rows needed by the encoder. Small tiles keep both axes local.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn luma_transpose_rows(
+    input: *const u8,
+    len: usize,
+    height: usize,
+    top: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> bool {
+    if input.is_null()
+        || output.is_null()
+        || len == 0
+        || capacity == 0
+        || len > isize::MAX as usize
+        || capacity > len
+        || height == 0
+        || !len.is_multiple_of(4)
+        || !(len / 4).is_multiple_of(height)
+    {
+        return false;
+    }
+    let width = len / 4 / height;
+    let rows = capacity / (width * 4);
+    if rows * width * 4 != capacity || top > height - rows {
+        return false;
+    }
+    let src = unsafe { std::slice::from_raw_parts(input.cast::<[u8; 4]>(), len / 4) };
+    let dst = unsafe { std::slice::from_raw_parts_mut(output.cast::<[u8; 4]>(), capacity / 4) };
+    for y in (0..rows).step_by(32) {
+        let n = (rows - y).min(32);
+        for x in (0..width).step_by(64) {
+            for col in x..(x + 64).min(width) {
+                let start = col * height + top + y;
+                for (dy, pixel) in src[start..start + n].iter().enumerate() {
+                    dst[(y + dy) * width + col] = *pixel;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// # Safety
@@ -337,6 +415,38 @@ mod tests {
             unsafe { std::slice::from_raw_parts(ptr, 32 * 32 * 4) }
                 == [33, 22, 11, 128].repeat(32 * 32)
         );
+    }
+
+    #[test]
+    fn horizontal_strips_match_resolved_view_after_rollback() {
+        let mut session = Session::new(128, 320, 640, true).unwrap();
+        session.push(0, 1, &frame(40), 512, false).unwrap();
+        let mut expected = vec![0; 320 * 512];
+        session.render(1, &mut expected, 128, 320).unwrap();
+        session.push(1, 2, &frame(42), 512, false).unwrap();
+        assert!(session.finish_vertical(2, 128, 320).is_none());
+        let ptr = session.finish_storage(1, 128, 320, true).unwrap();
+        let mut out = vec![0; expected.len()];
+        for (i, strip) in out.chunks_mut(51 * 512).enumerate() {
+            assert!(unsafe {
+                luma_transpose_rows(
+                    ptr,
+                    expected.len(),
+                    320,
+                    51 * i,
+                    strip.as_mut_ptr(),
+                    strip.len(),
+                )
+            });
+        }
+        assert_eq!(expected, out);
+        assert!(!unsafe {
+            luma_transpose_rows(ptr, expected.len(), 320, 1, out.as_mut_ptr(), out.len())
+        });
+        assert!(!unsafe {
+            luma_transpose_rows(ptr, expected.len(), 320, 0, out.as_mut_ptr(), out.len() - 1)
+        });
+        assert_eq!(session.finish_storage(1, 128, 320, true), Some(ptr));
     }
 
     #[test]

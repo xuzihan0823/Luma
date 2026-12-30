@@ -179,7 +179,16 @@ struct ScreenCaptureProvider: CaptureProvider {
                 }
             )
             await onLongCaptureAction?(outcome.action)
-            return try makeAsset(image: outcome.image, mode: mode, scale: outcome.scale)
+            let raster = outcome.raster
+            if raster.horizontal {
+                let id = UUID()
+                try FileManager.default.createDirectory(at: assetDirectory, withIntermediateDirectories: true)
+                let url = AssetStore.stagingURL(in: assetDirectory, for: id)
+                try StreamingPNG.writeHorizontal(raster, to: url)
+                return CaptureAsset(id: id, mode: mode, pixelWidth: raster.width, pixelHeight: raster.height,
+                                    scale: outcome.scale, fileURL: url)
+            }
+            return try makeAsset(image: raster.image(), mode: mode, scale: outcome.scale)
         }
 
         if mode == .window {

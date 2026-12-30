@@ -13,7 +13,7 @@ enum LongCaptureCompletionAction: Sendable, Equatable {
 }
 
 struct LongCaptureOutcome {
-    let image: CGImage
+    let raster: LongCaptureRaster
     let scale: Double
     let action: LongCaptureCompletionAction
 }
@@ -259,11 +259,11 @@ final class ManualLongCaptureController: NSObject, NSWindowDelegate {
         activeTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled else { return }
             do {
-                let image = try await self.processor.finish(canvas)
+                let raster = try await self.processor.finishForExport(canvas)
                 guard !Task.isCancelled, let continuation = self.continuation else { return }
                 self.continuation = nil
                 self.cleanupWindows()
-                continuation.resume(returning: LongCaptureOutcome(image: image, scale: canvas.scale, action: action))
+                continuation.resume(returning: LongCaptureOutcome(raster: raster, scale: canvas.scale, action: action))
             } catch {
                 guard !Task.isCancelled, self.continuation != nil else { return }
                 self.isCompleting = false
