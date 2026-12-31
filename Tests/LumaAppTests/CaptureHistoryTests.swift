@@ -251,6 +251,10 @@ func captureHistoryPreview() async throws {
         await load.value
         #expect(controller.previewImage == nil)
         #expect(controller.activeAssetID == nil)
+        controller.show(asset: asset, onboarding: true)
+        let reopened = try #require(controller.previewWindow)
+        #expect(reopened !== panel)
+        #expect(reopened.performKeyEquivalent(with: escape))
     }
     let url = try #require(asset.fileURL)
     let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))

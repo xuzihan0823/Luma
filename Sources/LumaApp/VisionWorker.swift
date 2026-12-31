@@ -7,7 +7,9 @@ import ImageIO
 actor VisionWorker {
     static let argument = "--local-vision-worker"
     static let indexArgument = "--history-vision-worker"
-    static let ocr = VisionWorker()
+    // Keep the initial launch primer, then allow only a short burst of reuse.
+    // The timer is cancelled before every request, including multi-tile reads.
+    static let ocr = VisionWorker(idleDelay: .seconds(2))
     static let redaction = VisionWorker(idleDelay: .zero)
 
     enum Request: Codable {
