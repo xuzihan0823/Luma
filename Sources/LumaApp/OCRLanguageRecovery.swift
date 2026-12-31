@@ -88,6 +88,14 @@ struct OCRLanguageRecovery {
             let pad = max(2, Int((bottom - top) * 0.2))
             for y in max(0, Int(top) - pad)..<min(h, Int(bottom) + pad + 1) { covered[y] = true }
         }
+        // Four consecutive uncovered rows are necessary for the detector below.
+        // Keep the low-confidence language check above even on a fully covered tile.
+        var freeRows = 0
+        for masked in covered {
+            freeRows = masked ? 0 : freeRows + 1
+            if freeRows == 4 { break }
+        }
+        guard freeRows == 4, w >= 20 else { return false }
         guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
                                       bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0),
               let data = context.data else { return false }

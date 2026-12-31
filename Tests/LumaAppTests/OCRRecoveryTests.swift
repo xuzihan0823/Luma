@@ -171,3 +171,15 @@ func ocrWorkerRestartsOnceAfterFault(fault: String) async throws {
     try await Task.sleep(for: .milliseconds(300))
     #expect(await !worker.running)
 }
+
+@Test func coveredRowsKeepLowConfidenceLanguageRecovery() throws {
+    let tile = try #require(VisionTile.layout(width: 80, height: 40).first)
+    let ctx = try #require(CGContext(data: nil, width: 80, height: 40, bitsPerComponent: 8,
+                                    bytesPerRow: 80, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+    let image = try #require(ctx.makeImage())
+    let box = CGRect(x: 0, y: 0, width: 1, height: 1)
+    let strong = OCRLine(text: "中文", normalizedBounds: box, confidence: 1)
+    let weak = OCRLine(text: "中文", normalizedBounds: box, confidence: 0.4)
+    #expect(!OCRLanguageRecovery.needsRead(image, tile: tile, lines: [strong]))
+    #expect(OCRLanguageRecovery.needsRead(image, tile: tile, lines: [strong, weak]))
+}

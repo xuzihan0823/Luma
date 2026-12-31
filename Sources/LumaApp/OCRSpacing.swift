@@ -80,7 +80,7 @@ enum OCRSpacing {
     }
 
     struct InkProfile {
-        private let ink: [Bool]
+        private let ink: [UInt8]
         private let threshold: Double
         private let tolerance: Int
 
@@ -94,24 +94,39 @@ enum OCRSpacing {
             let pixels = data.assumingMemoryBound(to: UInt8.self)
             // Estimate the background from the most frequent luminance band.
             // Measuring absolute contrast works on light and dark surfaces.
-            var histogram = [Int](repeating: 0, count: 32)
-            for i in 0..<(w * h) { histogram[Int(pixels[i]) / 8] += 1 }
-            guard let mode = histogram.indices.max(by: { histogram[$0] < histogram[$1] }),
+            // Independent counters avoid a dependency chain across runs of flat background.
+            var histogram = [Int](repeating: 0, count: 4 * 32)
+            for i in 0..<(w * h) {
+                histogram[(i & 3) * 32 + Int(pixels[i] >> 3)] += 1
+            }
+            for i in 0..<32 {
+                histogram[i] += histogram[i + 32] + histogram[i + 64] + histogram[i + 96]
+            }
+            guard let mode = (0..<32).max(by: { histogram[$0] < histogram[$1] }),
                   histogram[mode] >= w * h / 3 else { return nil }
             let background = mode * 8 + 4
-            var columns = [Bool](repeating: false, count: w)
+            // Equivalent to abs(pixel - background) >= 72 without per-pixel widening.
+            let low = UInt8(clamping: background - 71)
+            let high = UInt8(clamping: background + 71)
+            var columns = [UInt8](repeating: 0, count: w)
             var top = h, bottom = 0
             for y in 0..<h {
-                for x in 0..<w where abs(Int(pixels[y * w + x]) - background) >= 72 {
-                    columns[x] = true
+                var active: UInt8 = 0
+                let row = pixels.advanced(by: y * w)
+                for x in 0..<w {
+                    let value: UInt8 = row[x] < low || row[x] > high ? 1 : 0
+                    columns[x] |= value
+                    active |= value
+                }
+                if active != 0 {
                     top = min(top, y)
-                    bottom = max(bottom, y)
+                    bottom = y
                 }
             }
             let height = bottom - top + 1
             guard height >= 10 else { return nil }
-            guard let first = columns.firstIndex(of: true), let last = columns.lastIndex(of: true) else { return nil }
-            let gaps = columns[first...last].split(separator: true).map(\.count).sorted()
+            guard let first = columns.firstIndex(of: 1), let last = columns.lastIndex(of: 1) else { return nil }
+            let gaps = columns[first...last].split(separator: 1).map(\.count).sorted()
             guard gaps.count >= 2 else { return nil }
             ink = columns
             // Short labels may have no within-word gap to use as a baseline.
@@ -128,13 +143,13 @@ enum OCRSpacing {
             // Vision's estimated boundary can land just inside a stroke.
             var i = max(0, x - tolerance)
             while i < min(ink.count, x + tolerance) {
-                if ink[i] {
+                if ink[i] != 0 {
                     i += 1
                     continue
                 }
                 var start = i
-                while start > 0 && !ink[start - 1] { start -= 1 }
-                while i < ink.count && !ink[i] { i += 1 }
+                while start > 0 && ink[start - 1] == 0 { start -= 1 }
+                while i < ink.count && ink[i] == 0 { i += 1 }
                 if start > 0 && i < ink.count && Double(i - start) >= threshold { return true }
             }
             return false

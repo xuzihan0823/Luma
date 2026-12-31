@@ -82,3 +82,23 @@ import Testing
     #expect(ordered.map(\.text) == fields)
     #expect(OCRTextLayout.prepare(lines).original == ordered.map(\.originalText).joined(separator: "\n"))
 }
+
+@Test("Odd-width glyph masks keep the 72-level contrast boundary on both light and dark backgrounds")
+func exactInkContrast() throws {
+    for (background, faint, ink) in [(4, 75, 76), (252, 181, 180)] {
+        let ctx = try #require(CGContext(data: nil, width: 65, height: 15, bitsPerComponent: 8,
+                                         bytesPerRow: 65, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        let bytes = try #require(ctx.data).assumingMemoryBound(to: UInt8.self)
+        for y in 0..<15 {
+            for x in 0..<65 {
+                let stroke = (2...6).contains(x) || (10...14).contains(x) || (30...34).contains(x) || x >= 61
+                bytes[y * 65 + x] = UInt8(stroke ? ink : (x == 22 ? faint : background))
+            }
+        }
+        let image = try #require(ctx.makeImage())
+        let profile = try #require(OCRSpacing.InkProfile(image))
+        #expect(profile.hasSpace(at: 22))
+        #expect(profile.hasSpace(at: 50))
+        #expect(!profile.hasSpace(at: 8))
+    }
+}
