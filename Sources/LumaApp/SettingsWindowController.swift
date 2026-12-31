@@ -275,7 +275,7 @@ final class SettingsViewModel: ObservableObject {
     // MARK: - HotKeys
 
     func beginHotKeyRecording(_ command: GlobalHotKeyCommand) {
-        guard selectedTab == .hotKeys else { return }
+        guard selectedTab == .hotKeys, currentHotKeys.isEnabled(command) else { return }
         recordingCommand = command
         recordingHint = L10n.text("请按组合键…")
         hotKeyManager.onRecordedHotKey = { [weak self] option in
@@ -315,6 +315,26 @@ final class SettingsViewModel: ObservableObject {
     func setHotKey(_ option: HotKeyOption, for command: GlobalHotKeyCommand) {
         cancelHotKeyRecording()
         currentHotKeys.set(option, for: command)
+        updateHotKeyStatus()
+    }
+
+    func setHotKeysEnabled(_ enabled: Bool) {
+        cancelHotKeyRecording()
+        currentHotKeys.enabled = enabled
+        updateHotKeyStatus()
+    }
+
+    func setHotKeyEnabled(_ enabled: Bool, for command: GlobalHotKeyCommand) {
+        cancelHotKeyRecording()
+        if enabled {
+            currentHotKeys.disabled.remove(command)
+        } else {
+            currentHotKeys.disabled.insert(command)
+        }
+        updateHotKeyStatus()
+    }
+
+    private func updateHotKeyStatus() {
         if hotKeyManager.conflicts(currentHotKeys) {
             hotKeyStatus = SettingsFeedback(message: L10n.text("组合键重复，请调整后再保存。"), isError: true)
         } else {

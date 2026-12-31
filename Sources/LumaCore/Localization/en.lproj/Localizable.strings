@@ -208,7 +208,8 @@
 "手动长截图" = "Scrolling Capture";
 "屏幕录制" = "Screen Recording";
 "全局快捷键" = "Global Shortcuts";
-"点「录入」后，按住 ⌘、⌥ 或 ⌃ 再按其他键，可同时按住 ⇧。按 Esc 取消。\n也可从列表选择预设。每个功能需使用不同的组合键，保存后生效。" = "Click Record, hold ⌘, ⌥, or ⌃, then press another key. Add ⇧ if needed. Press Esc to cancel.\nYou can also select a preset. Choose a unique shortcut for each action, then save.";
+"点「录入」后，按住 ⌘、⌥ 或 ⌃ 再按其他键，可同时按住 ⇧。按 Esc 取消。\n也可从列表选择预设。关闭开关会保留原组合键。点「保存快捷键」后生效。" = "Click Record, hold ⌘, ⌥, or ⌃, then press another key. Add ⇧ if needed. Press Esc to cancel.\nYou can also choose a preset. Turning off a shortcut keeps its key combination. Click Save Shortcuts to apply changes.";
+"已停用" = "Disabled";
 "恢复默认" = "Restore Defaults";
 "保存快捷键" = "Save Shortcuts";
 "录入" = "Record";

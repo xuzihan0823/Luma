@@ -1,7 +1,7 @@
 import Carbon.HIToolbox
 import Foundation
 
-enum GlobalHotKeyCommand: UInt32, CaseIterable {
+enum GlobalHotKeyCommand: UInt32, CaseIterable, Codable, Sendable {
     case region = 1
     case display = 2
     case window = 3
@@ -17,6 +17,9 @@ struct HotKeyPreferences: Codable, Equatable, Sendable {
     var longCapture: HotKeyOption = .commandControl5
     var clipboard: HotKeyOption = .commandShiftV
     var screenRecording: HotKeyOption = .commandControl6
+
+    var enabled = true
+    var disabled: Set<GlobalHotKeyCommand> = []
 
     static let defaults = HotKeyPreferences()
     private static let userDefaultsKey = "ClipForge.hotKeyPreferences"
@@ -58,14 +61,27 @@ struct HotKeyPreferences: Codable, Equatable, Sendable {
         }
     }
 
-    var hasDuplicates: Bool {
-        Set([region, display, window, longCapture, screenRecording]).count != 5
+    func isEnabled(_ command: GlobalHotKeyCommand) -> Bool {
+        enabled && !disabled.contains(command)
     }
+
+    func activeCommands(clipboardEnabled: Bool) -> [GlobalHotKeyCommand] {
+        GlobalHotKeyCommand.allCases.filter { isEnabled($0) && ($0 != .clipboard || clipboardEnabled) }
+    }
+
+    func hasConflicts(clipboardEnabled: Bool) -> Bool {
+        let active = activeCommands(clipboardEnabled: clipboardEnabled)
+        return Set(active.map { option(for: $0) }).count != active.count
+    }
+
+    var hasDuplicates: Bool { hasConflicts(clipboardEnabled: false) }
 }
 
 extension HotKeyPreferences {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        disabled = try values.decodeIfPresent(Set<GlobalHotKeyCommand>.self, forKey: .disabled) ?? []
         clipboard = try values.decodeIfPresent(HotKeyOption.self, forKey: .clipboard) ?? .commandShiftV
         region = try values.decode(HotKeyOption.self, forKey: .region)
         display = try values.decode(HotKeyOption.self, forKey: .display)
@@ -120,9 +136,6 @@ final class GlobalHotKeyManager {
     }
 
     private(set) var clipboardEnabled = false
-    private var activeCommands: [GlobalHotKeyCommand] {
-        GlobalHotKeyCommand.allCases.filter { $0 != .clipboard || clipboardEnabled }
-    }
 
     func setClipboardEnabled(_ value: Bool) {
         guard value != clipboardEnabled else { return }
@@ -131,7 +144,7 @@ final class GlobalHotKeyManager {
     }
 
     func conflicts(_ preferences: HotKeyPreferences) -> Bool {
-        Set(activeCommands.map { preferences.option(for: $0) }).count != activeCommands.count
+        preferences.hasConflicts(clipboardEnabled: clipboardEnabled)
     }
 
     func registerDefaults(_ saved: HotKeyPreferences = .load()) {
@@ -149,7 +162,8 @@ final class GlobalHotKeyManager {
 
     // Carbon IDs identify physical combinations so swaps can reuse live registrations.
     private func install(_ preferences: HotKeyPreferences, allowPartial: Bool) -> Bool {
-        if usesCarbon && eventHandler == nil {
+        let activeCommands = preferences.activeCommands(clipboardEnabled: clipboardEnabled)
+        if usesCarbon && eventHandler == nil && !activeCommands.isEmpty {
             installEventHandler()
             guard eventHandler != nil else {
                 if allowPartial { self.preferences = preferences }

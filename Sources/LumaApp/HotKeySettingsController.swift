@@ -17,9 +17,14 @@ struct HotKeySettingsTabView: View {
                     hotKeyRow(viewModel.clipboardSettings.searchTitle, .clipboard)
                 }
             } header: {
-                Text(L10n.text("全局快捷键"))
+                Toggle(L10n.text("全局快捷键"), isOn: Binding(
+                    get: { viewModel.currentHotKeys.enabled },
+                    set: viewModel.setHotKeysEnabled
+                ))
+                .toggleStyle(.switch)
+                .disabled(viewModel.recordingCommand != nil)
             } footer: {
-                Text(L10n.text("点「录入」后，按住 ⌘、⌥ 或 ⌃ 再按其他键，可同时按住 ⇧。按 Esc 取消。\n也可从列表选择预设。每个功能需使用不同的组合键，保存后生效。"))
+                Text(L10n.text("点「录入」后，按住 ⌘、⌥ 或 ⌃ 再按其他键，可同时按住 ⇧。按 Esc 取消。\n也可从列表选择预设。关闭开关会保留原组合键。点「保存快捷键」后生效。"))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -43,12 +48,18 @@ struct HotKeySettingsTabView: View {
 
     private func hotKeyRow(_ title: String, _ command: GlobalHotKeyCommand) -> some View {
         let active = viewModel.recordingCommand == command
+        let enabled = viewModel.currentHotKeys.isEnabled(command)
         let selection = Binding(
             get: { viewModel.currentHotKeys.option(for: command) },
             set: { viewModel.setHotKey($0, for: command) }
         )
         return HStack(spacing: 12) {
-            Text(title)
+            Toggle(title, isOn: Binding(
+                get: { !viewModel.currentHotKeys.disabled.contains(command) },
+                set: { viewModel.setHotKeyEnabled($0, for: command) }
+            ))
+            .toggleStyle(.checkbox)
+            .disabled(!viewModel.currentHotKeys.enabled || viewModel.recordingCommand != nil)
             Spacer()
             if active {
                 Text(viewModel.recordingHint)
@@ -69,7 +80,7 @@ struct HotKeySettingsTabView: View {
                 .menuStyle(.button)
                 .modifier(SettingsGlassButtonModifier(prominent: false))
                 .fixedSize()
-                .disabled(viewModel.recordingCommand != nil)
+                .disabled(!enabled || viewModel.recordingCommand != nil)
             }
             Button(active ? L10n.text("取消") : L10n.text("录入")) {
                 if active {
@@ -79,6 +90,7 @@ struct HotKeySettingsTabView: View {
                 }
             }
             .modifier(SettingsGlassButtonModifier(prominent: false))
+            .disabled(!enabled || (viewModel.recordingCommand != nil && !active))
             .accessibilityLabel(active ? L10n.text("取消录入") : L10n.text("录入\(title)快捷键"))
         }
     }

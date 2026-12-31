@@ -780,13 +780,13 @@ private struct OnboardingMainView: View {
 
             // Live hotkey reference table
             VStack(spacing: 0) {
-                shortcutRow(title: L10n.text("区域截图"), keys: viewModel.hotKeys.region.displayName)
+                shortcutRow(title: L10n.text("区域截图"), command: .region)
                 Divider().padding(.leading, 16)
-                shortcutRow(title: L10n.text("全屏截图"), keys: viewModel.hotKeys.display.displayName)
+                shortcutRow(title: L10n.text("全屏截图"), command: .display)
                 Divider().padding(.leading, 16)
-                shortcutRow(title: L10n.text("窗口截图"), keys: viewModel.hotKeys.window.displayName)
+                shortcutRow(title: L10n.text("窗口截图"), command: .window)
                 Divider().padding(.leading, 16)
-                shortcutRow(title: L10n.text("手动长截图"), keys: viewModel.hotKeys.longCapture.displayName)
+                shortcutRow(title: L10n.text("手动长截图"), command: .longCapture)
             }
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -859,7 +859,7 @@ private struct OnboardingMainView: View {
         .padding(.vertical, 12)
     }
 
-    private func shortcutRow(title: String, keys: String) -> some View {
+    private func shortcutRow(title: String, command: GlobalHotKeyCommand) -> some View {
         HStack {
             Text(title)
                 .font(.system(size: 13, weight: .medium))
@@ -867,7 +867,7 @@ private struct OnboardingMainView: View {
 
             Spacer()
 
-            Text(keys)
+            Text(viewModel.hotKeys.isEnabled(command) ? viewModel.hotKeys.option(for: command).displayName : L10n.text("已停用"))
                 .font(.system(size: 12, weight: .medium, design: .rounded))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 9)

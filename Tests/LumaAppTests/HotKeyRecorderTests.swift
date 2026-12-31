@@ -138,3 +138,62 @@ struct HotKeyRecorderTests {
         #expect(fired == [.display])
     }
 }
+
+extension HotKeyRecorderTests {
+    @Test func disabledShortcutsReleaseKeysAndSurviveRestart() throws {
+        let suite = "Luma.ShortcutSwitch.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var active = [HotKeyOption: UInt32]()
+        let manager = GlobalHotKeyManager { option, id in
+            active[option] = id.id
+            return { active.removeValue(forKey: option) }
+        }
+        defer { manager.stop() }
+        manager.registerDefaults(.defaults)
+        manager.setClipboardEnabled(true)
+        let model = SettingsViewModel(hotKeyManager: manager, translationDefaults: defaults)
+        model.selectedTab = .hotKeys
+        var fired = [GlobalHotKeyCommand]()
+        manager.onCommand = { fired.append($0) }
+        let oldID = try #require(active[.commandControl2])
+        model.beginHotKeyRecording(.region)
+        model.setHotKeyEnabled(false, for: .region)
+        #expect(manager.onRecordedHotKey == nil)
+        model.beginHotKeyRecording(.region)
+        #expect(model.recordingCommand == nil)
+        model.setHotKeyEnabled(false, for: .clipboard)
+        #expect(active.count == 6)
+        model.saveHotKeys(to: defaults)
+        #expect(active.count == 4)
+        #expect(active[.commandControl2] == nil && active[.commandShiftV] == nil)
+        manager.handleHotKey(id: oldID, pressed: true)
+        #expect(fired.isEmpty)
+        manager.setClipboardEnabled(false)
+        manager.setClipboardEnabled(true)
+        #expect(active[.commandShiftV] == nil)
+
+        model.setHotKey(.commandControl2, for: .display)
+        model.saveHotKeys(to: defaults)
+        manager.registerDefaults(.load(from: defaults))
+        #expect(manager.preferences.region == .commandControl2)
+        #expect(manager.preferences.disabled == [.region, .clipboard])
+        manager.handleHotKey(id: oldID, pressed: true)
+        #expect(fired == [.display])
+        model.setHotKeyEnabled(true, for: .region)
+        #expect(model.hotKeyStatus?.isError == true)
+        model.saveHotKeys(to: defaults)
+        #expect(manager.preferences.disabled.contains(.region))
+        model.setHotKey(.commandControl3, for: .display)
+        model.setHotKeysEnabled(false)
+        model.saveHotKeys(to: defaults)
+        manager.registerDefaults(.load(from: defaults))
+        #expect(active.isEmpty && manager.unavailable.isEmpty)
+        #expect(!manager.preferences.enabled && manager.preferences.disabled == [.clipboard])
+        model.setHotKeysEnabled(true)
+        model.saveHotKeys(to: defaults)
+        #expect(active.count == 5 && active[.commandShiftV] == nil)
+        manager.handleHotKey(id: oldID, pressed: true)
+        #expect(fired == [.display, .region])
+    }
+}
