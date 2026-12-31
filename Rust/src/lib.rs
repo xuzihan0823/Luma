@@ -1,5 +1,7 @@
 //! C boundary for a serially owned macOS long capture. Input is borrowed for
 //! one push. Final image storage remain valid for the handle's lifetime.
+#[cfg(target_os = "macos")]
+mod pages;
 mod png;
 mod preview;
 mod thumbnail;

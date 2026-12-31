@@ -1,6 +1,7 @@
 import LumaCore
 import CoreGraphics
 import CShotStitch
+import Darwin
 import Foundation
 
 /// A canvas identifies the last frame accepted by the UI. The native session
@@ -239,21 +240,27 @@ private actor StitchSession {
         let ratio = preview ? min(1, 380 / Double(horizontal ? height : width), 8192 / Double(canvas.length)) : 1
         let w = max(1, Int((Double(canvas.width) * ratio).rounded()))
         let h = max(1, Int((Double(canvas.height) * ratio).rounded()))
+        // Every growth step has a different preview size. Let the last reader
+        // (the next incremental render or AppKit) return its pages directly.
+        let count = w * h * 4
         guard h <= LongCaptureLimits.heightLimit(width: w),
-              let data = CFDataCreateMutable(nil, w * h * 4) else {
+              let base = mmap(nil, count, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
+              base != MAP_FAILED else {
             throw CaptureError.unavailable(L10n.text("长截图超出当前内存上限。"))
         }
-        CFDataSetLength(data, w * h * 4)
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
         let ok: Bool
         if preview {
-            ok = luma_stitch_preview(handle.pointer, canvas.generation, CFDataGetMutableBytePtr(data),
-                                     CFDataGetLength(data), w, h, previewBytes.flatMap { CFDataGetBytePtr($0) },
+            ok = luma_stitch_preview(handle.pointer, canvas.generation, bytes,
+                                     count, w, h, previewBytes.flatMap { CFDataGetBytePtr($0) },
                                      previewBytes.map { CFDataGetLength($0) } ?? 0)
-            previewBytes = ok ? data : nil
         } else {
-            ok = luma_stitch_render(handle.pointer, canvas.generation, CFDataGetMutableBytePtr(data),
-                                    CFDataGetLength(data), Int32(w), Int32(h))
+            ok = luma_stitch_render(handle.pointer, canvas.generation, bytes, count, Int32(w), Int32(h))
         }
+        let data = NSData(bytesNoCopy: base, length: count) { address, length in
+            munmap(address, length)
+        } as CFData
+        if preview { previewBytes = ok ? data : nil }
         guard ok, let provider = CGDataProvider(data: data) else {
             throw CaptureError.unavailable(L10n.text("无法生成长截图。"))
         }

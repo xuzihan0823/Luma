@@ -210,6 +210,25 @@ private func scrollingFrame(_ offset: Int, horizontal: Bool = false, length: Int
     return try #require(ctx.makeImage())
 }
 
+@Test("An old preview and the final image keep independent pixels after the session closes")
+func detachedStitchImages() async throws {
+    func images() async throws -> (CGImage, CGImage) {
+        let processor = LongCaptureProcessor()
+        var update = try await processor.begin(image: scrollingFrame(0), scale: 1)
+        let first = try #require(update.preview)
+        for offset in stride(from: 60, through: 2400, by: 60) {
+            update = try await processor.sample(scrollingFrame(offset), previous: update.canvas)
+        }
+        return (first, try await processor.finish(update.canvas))
+    }
+    let (preview, final) = try await images()
+    let original = try scrollingFrame(0)
+    let expected = try scrollingFrame(0, length: 2720)
+    #expect(final.height == expected.height)
+    #expect(try #require(preview.dataProvider?.data as Data?) == original.dataProvider?.data as Data?)
+    #expect(try #require(final.dataProvider?.data as Data?) == expected.dataProvider?.data as Data?)
+}
+
 @Test("Rust stitcher preserves RGBA, scale and viewport on either axis", arguments: [false, true])
 func nativeStitchAxis(horizontal: Bool) async throws {
     let processor = LongCaptureProcessor()
