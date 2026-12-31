@@ -109,6 +109,17 @@ struct HistorySearchTests {
         model.toggleFilter(.images)
         await model.searchTask?.value
         #expect(model.items.count == 5)
+        model.toggleClipboardHistory()
+        await model.searchTask?.value
+        #expect(model.query == "  dOCker " && model.items.count == 4)
+        #expect(!model.items.contains { $0.id == .screenshot(shot.id) })
+        model.query = ""
+        #expect(model.items.map(\.id) == model.entries.map { .clipboard($0.id) })
+        #expect(model.items.allSatisfy { $0.excerpt.count <= 160 })
+        model.toggleClipboardHistory()
+        model.query = "  dOCker "
+        await model.searchTask?.value
+        #expect(model.items.count == 5)
         #expect(await store.allAssets().count == 1)
         let cached = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         #expect(cached.count == 4)

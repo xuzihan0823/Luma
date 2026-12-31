@@ -17,6 +17,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     private(set) var searchTask: Task<Void, Never>?
     var foregroundBusy: HistorySearch.Busy = { false }
     private(set) var screenshotSync: Task<Void, Never>?
+    var onShowScreenshotHistory: (() -> Void)?
     var copyScreenshot: HistoryAction?
     var reuseScreenshot: HistoryReuseHandler?
     var protectedSources: () -> Set<UUID> = { [] }
@@ -28,6 +29,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     private(set) var importTask: Task<Void, Never>?
     var onImage: ((Data, HistoryReuseAction) async throws -> Void)?
     @Published private(set) var entries: [ClipboardEntry] = []
+    @Published private(set) var browsingClipboard = false
     @Published private(set) var filter: HistoryFilter?
     @Published private(set) var importing = false
     @Published private(set) var message: String? {
@@ -50,16 +52,33 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var incomplete = false
 
     var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private var searchesScreenshots: Bool { imageSearchEnabled && (filter == nil || filter == .images) }
+    var showsResults: Bool { browsingClipboard || hasQuery }
+    private var searchesScreenshots: Bool {
+        !browsingClipboard && imageSearchEnabled && (filter == nil || filter == .images)
+    }
+
+    func toggleClipboardHistory() {
+        guard settings.history, !importing else { return }
+        browsingClipboard.toggle()
+        filter = nil
+        updateSearch()
+        resizeWindowForContent()
+    }
+
+    func showScreenshotHistory() {
+        guard !importing, let onShowScreenshotHistory else { return }
+        window?.close()
+        onShowScreenshotHistory()
+    }
 
     func toggleFilter(_ value: HistoryFilter) {
         guard settings.availableFilters.contains(value) else { return }
         filter = filter == value ? nil : value
-        if hasQuery { updateSearch() }
+        if showsResults { updateSearch() }
     }
 
     private var paletteHeight: CGFloat {
-        guard hasQuery else { return SearchPaletteLayout.barHeight }
+        guard showsResults else { return SearchPaletteLayout.barHeight }
         return SearchPaletteLayout.windowHeight(itemCount: items.count, hasMessage: message != nil)
     }
 
@@ -157,7 +176,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
             let previous = entries
             entries = result.entries
             message = nil
-            if hasQuery && previous != entries { updateSearch() }
+            if showsResults && previous != entries { updateSearch() }
             func imageIDs(_ items: [ClipboardEntry]) -> Set<UUID> {
                 Set(items.compactMap { if $0.content.isImage { $0.id } else { nil } })
             }
@@ -204,7 +223,15 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         searching = !term.isEmpty
         guard searching else {
-            if !items.isEmpty { items = [] }
+            if browsingClipboard && settings.history {
+                items = entries.compactMap { entry in
+                    guard filter?.includes(entry) != false else { return nil }
+                    let excerpt = entry.label.prefix(160).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                    return HistoryHit(source: .clipboard(entry), excerpt: excerpt)
+                }
+            } else if !items.isEmpty {
+                items = []
+            }
             searchTask = nil
             return
         }
@@ -286,8 +313,10 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         importTask?.cancel()
         importing = false
         window = nil
-        query = ""
+        browsingClipboard = false
         filter = nil
+        query = ""
+        items = []
         selected = nil
     }
 

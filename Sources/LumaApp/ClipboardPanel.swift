@@ -74,12 +74,12 @@ struct ClipboardPanel: View {
             } else {
                 searchBar
             }
-            if model.hasQuery {
+            if model.showsResults {
                 resultsCard
                     .transition(.asymmetric(insertion: .opacity, removal: .identity))
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: model.hasQuery)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: model.showsResults)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .scaleEffect(reduceMotion || appeared ? 1 : 0.88)
         .opacity(appeared ? 1 : 0)
@@ -131,7 +131,7 @@ struct ClipboardPanel: View {
                 .focused($searching).textFieldStyle(.plain)
                 .font(.system(size: 19))
                 .foregroundStyle(Color(nsColor: .labelColor))
-            if !model.hasQuery, let message = model.message {
+            if !model.showsResults, let message = model.message {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                     .help(message).accessibilityLabel(message)
@@ -150,11 +150,37 @@ struct ClipboardPanel: View {
                 .help(L10n.text("清除搜索"))
                 .accessibilityLabel(L10n.text("清除搜索"))
             }
+            HStack(spacing: 6) {
+                if settings.history {
+                    historyButton("clipboard", L10n.text("剪贴板历史"), active: model.browsingClipboard) {
+                        model.toggleClipboardHistory()
+                        searching = true
+                    }
+                }
+                historyButton("photo.stack", L10n.text("截图历史"), perform: model.showScreenshotHistory)
+            }
+            .fixedSize()
         }
-        .padding(.horizontal, 20)
+        .padding(.leading, 20)
+        .padding(.trailing, 12)
         .frame(maxWidth: .infinity)
         .frame(height: SearchPaletteLayout.barHeight)
         .modifier(SpotlightGlassSurface(shape: Capsule(), id: "search", namespace: barGlass))
+    }
+
+    private func historyButton(_ symbol: String, _ title: String, active: Bool = false,
+                               perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Image(systemName: symbol)
+                .symbolVariant(active ? .fill : .none)
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 20, height: 20)
+        }
+        .buttonBorderShape(.circle)
+        .modifier(SettingsGlassButtonModifier(prominent: active))
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var resultsCard: some View {
@@ -204,10 +230,12 @@ struct ClipboardPanel: View {
                 ProgressView().controlSize(.small)
                 Text(L10n.text("正在搜索…"))
             } else {
-                Image(systemName: "magnifyingglass")
+                let emptyHistory = model.browsingClipboard && !model.hasQuery && model.filter == nil
+                Image(systemName: emptyHistory ? "clipboard" : "magnifyingglass")
                     .font(.system(size: 24))
                     .foregroundStyle(.secondary)
-                Text(L10n.text("没有匹配的记录")).font(.callout).foregroundStyle(.secondary)
+                Text(emptyHistory ? L10n.text("暂无剪贴板历史") : L10n.text("没有匹配的记录"))
+                    .font(.callout).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -266,6 +294,7 @@ struct ClipboardPanel: View {
 
     private var searchPrompt: String {
         if let filter = model.filter, filter != .images { return filter.title }
+        if model.browsingClipboard && model.filter == nil { return L10n.text("搜索剪贴板历史") }
         let imagesOnly = model.filter == .images || !settings.history
         switch (settings.smartSearch, settings.imageSearch) {
         case (true, true):

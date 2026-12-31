@@ -89,8 +89,38 @@ struct SearchPaletteTests {
         #expect(window.frame.height == SearchPaletteLayout.barHeight)
         #expect(window.frame.maxY == top)
         model.toggleFilter(.favorites)
-        window.close()
-        #expect(model.filter == nil)
+        model.toggleClipboardHistory()
+        #expect(model.browsingClipboard && model.filter == nil && !model.hasQuery)
+        #expect(model.items.map(\.excerpt) == ["needle"] && model.searchTask == nil)
+        #expect(window.frame.height == SearchPaletteLayout.windowHeight(itemCount: 1, hasMessage: false))
+        model.toggleFilter(.favorites)
+        #expect(model.items.isEmpty && model.showsResults)
+        await model.apply(.favorite(try #require(model.entries.first).id))
+        #expect(model.items.count == 1)
+        model.toggleClipboardHistory()
+        #expect(!model.showsResults && model.items.isEmpty && model.filter == nil)
+        #expect(window.frame.height == SearchPaletteLayout.barHeight)
+        model.query = "missing"
+        let previous = try #require(model.searchTask)
+        model.toggleClipboardHistory()
+        model.query = ""
+        await previous.value
+        #expect(model.items.map(\.excerpt) == ["needle"] && !model.searching)
+        await model.apply(.delete(Set(model.entries.map(\.id))))
+        #expect(model.items.isEmpty && model.showsResults)
+        #expect(window.frame.height == SearchPaletteLayout.windowHeight(itemCount: 0, hasMessage: false))
+        #expect(window.frame.maxY == top)
+        var opened = false
+        model.onShowScreenshotHistory = {
+            #expect(!window.isVisible)
+            opened = true
+        }
+        model.showScreenshotHistory()
+        model.onShowScreenshotHistory = nil
+        #expect(opened && !model.browsingClipboard && !model.showsResults)
+        settings.history = false
+        model.toggleClipboardHistory()
+        #expect(!model.browsingClipboard)
     }
 
     @Test func contentReportsItsHeightForThePalette() throws {

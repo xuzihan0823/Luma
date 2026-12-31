@@ -541,6 +541,7 @@ final class LumaAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return self.recording.busy || self.resultActions.ocrTask != nil
                 || self.resultActions.translationPreparationTask != nil || VisionOCRService.isPreparingModels
         }
+        controller.onShowScreenshotHistory = { [weak self] in self?.showHistoryPanel() }
         controller.copyScreenshot = resultActions.copyImage
         controller.reuseScreenshot = { [weak self] asset, action in self?.reuseImage(asset, action) }
         controller.protectedSources = { [weak self] in self?.resultActions.redactionSources ?? [] }
