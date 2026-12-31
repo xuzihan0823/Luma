@@ -400,6 +400,92 @@ struct HistorySearchTests {
         }
     }
 
+    @Test func duplicateCachesStaySeparateAcrossRestoreCorruptionAndRemoval() async throws {
+        actor Calls {
+            private(set) var count = 0
+            func record() { count += 1 }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AssetStore(rootURL: root.appendingPathComponent("Assets"))
+        let png = try samplePNG()
+        let first = try await store.importClipboardImage(png)
+        let second = try await store.importClipboardImage(png)
+        let third = try await store.importClipboardImage(png)
+        let directory = root.appendingPathComponent("Search")
+        let key = SymmetricKey(size: .bits256)
+        let reads = Calls(), classifications = Calls()
+        func makeIndex() -> HistorySearch {
+            HistorySearch(classifier: { _ in
+                await classifications.record()
+                return ["cat"]
+            }, directory: directory, key: key, automaticBudget: false) { _ in
+                await reads.record()
+                return "printed ocean"
+            }
+        }
+        func sync(_ index: HistorySearch, _ shots: [CaptureAsset]) async {
+            await index.synchronize(screenshots: shots, smart: true, busy: { false }, notify: {})
+            await index.waitUntilIdle()
+        }
+        let initial = makeIndex()
+        await sync(initial, [first, second])
+        #expect(await reads.count == 1)
+        #expect(await classifications.count == 1)
+        await initial.stop()
+
+        let restored = makeIndex()
+        await sync(restored, [first, second])
+        // Only the second copy has usable text, only the first has usable tags.
+        let textName = try #require(HistorySource.screenshot(first).cacheName)
+        let tagName = try #require(HistorySource.screenshot(second).tagCacheName)
+        for name in [textName, tagName] { try Data([0]).write(to: directory.appendingPathComponent(name)) }
+        await sync(restored, [first, second, third])
+        #expect(await reads.count == 1)
+        #expect(await classifications.count == 1)
+        await sync(restored, [third])
+        let text = try await restored.search("ocean", entries: [], screenshots: [third])
+        let tags = try await restored.search("猫", entries: [], screenshots: [third], imageText: false, smart: true)
+        #expect(text.hits.map(\.id) == [.screenshot(third.id)])
+        #expect(tags.hits.map(\.id) == [.screenshot(third.id)])
+        #expect(tags.hits.first?.isClassification == true)
+        await sync(restored, [])
+        await sync(restored, [first])
+        #expect(await reads.count == 2)
+        #expect(await classifications.count == 2)
+    }
+
+    @Test func knownClipboardDuplicateReusesRestoredResultsWhileVisionIsPaused() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AssetStore(rootURL: root.appendingPathComponent("Assets"))
+        let png = try samplePNG()
+        let shot = try await store.importClipboardImage(png)
+        let directory = root.appendingPathComponent("Search")
+        let key = SymmetricKey(size: .bits256)
+        var clips = try ClipboardHistory(directory: root.appendingPathComponent("Clips"), key: key)
+        try clips.record(.png(png), days: 7, limit: 100)
+        let initial = HistorySearch(classifier: { _ in ["cat"] }, directory: directory,
+                                    key: key, automaticBudget: false) { _ in "printed ocean" }
+        await initial.synchronize(screenshots: [shot], smart: true, busy: { false }, notify: {})
+        await initial.waitUntilIdle()
+        await initial.stop()
+
+        let index = HistorySearch(directory: directory, key: key)
+        await index.synchronize(screenshots: [shot], smart: true, busy: { true }, notify: {})
+        await index.waitUntilIdle()
+        await index.synchronize(clips: clips.entries, smart: true, busy: { true }, notify: {})
+        for _ in 0..<100 {
+            let batch = try await index.search("ocean", entries: clips.entries, screenshots: [], smart: true)
+            if batch.remaining == 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let text = try await index.search("ocean", entries: clips.entries, screenshots: [])
+        let tags = try await index.search("猫", entries: clips.entries, screenshots: [], imageText: false, smart: true)
+        #expect(text.hits.count == 1 && tags.hits.count == 1)
+        await index.stop()
+    }
+
     @Test func fullTextMatchesShortTermsAndLiteralPunctuation() throws {
         let index = try #require(HistoryTextIndex())
         #expect(index.insert("全局搜索 Ｄocker 你好 \"a\" file.log", name: "a"))
@@ -413,6 +499,11 @@ struct HistorySearchTests {
         #expect(try index.matches("OR *") == [])
         index.remove("a")
         #expect(try index.matches("docker") == ["b"])
+        #expect(try index.matches("搜索") == [])
+        #expect(index.insert("蓝天 ocean", name: "a"))
+        #expect(try index.matches("docker") == ["b"])
+        #expect(try index.matches("蓝天") == ["a"])
+        #expect(try index.matches("ocean") == ["a"])
     }
 
     @Test func legacyCacheIsSearchableDuringBackfillPause() async throws {

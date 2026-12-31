@@ -100,6 +100,9 @@ actor HistorySearch {
     private var table: HistoryTextIndex?
     private var live: [String: HistorySource] = [:]
     private var indexed: [String: Data] = [:]
+    // One bucket per image, shared by the OCR and tag records of all copies.
+    // Keep every source so deletion or an unreadable cache can fall through.
+    private var namesByDigest: [Data: Set<String>] = [:]
     private var overflow = Set<String>()
     private var failed = Set<String>()
     private var retried = Set<String>()
@@ -157,6 +160,8 @@ actor HistorySearch {
         live.removeAll()
         pending.removeAll()
         indexed.removeAll()
+        namesByDigest.removeAll()
+        overflow.removeAll()
         tags = ImageTagIndex()
         table = nil
         key = nil
@@ -202,7 +207,10 @@ actor HistorySearch {
         let deleted = live.keys.filter { $0.hasPrefix(prefix) && !incoming.contains($0) }
         for name in deleted {
             let removed = live.removeValue(forKey: name)
-            indexed[name] = nil
+            if let digest = indexed.removeValue(forKey: name), !digest.isEmpty {
+                namesByDigest[digest]?.remove(name)
+                if namesByDigest[digest]?.isEmpty == true { namesByDigest[digest] = nil }
+            }
             overflow.remove(name)
             failed.remove(name)
             retried.remove(name)
@@ -247,8 +255,17 @@ actor HistorySearch {
                 waiting = false
                 continue
             }
+            let classify = name.hasSuffix(".lumatags")
+            let record: Record?
             if onDisk.remove(name) != nil {
-                guard let record = cached(name) else { rebuildQueue(); continue }
+                record = cached(name)
+                guard record != nil else { rebuildQueue(); continue }
+            } else {
+                // A clipboard digest or indexed sibling can identify an exact copy
+                // without reading image bytes or waking Vision.
+                record = reuseKnownDuplicate(source, name: name, classify: classify)
+            }
+            if let record {
                 insert(record, name: name)
                 pending.removeLast()
                 changed = true
@@ -281,17 +298,14 @@ actor HistorySearch {
             let begin = ContinuousClock.now
             var retry = false
             do {
-                let classify = name.hasSuffix(".lumatags")
-                let sibling = classify ? source.cacheName : source.tagCacheName
                 let digest: Data
-                if let sibling, let known = indexed[sibling], !known.isEmpty { digest = known }
+                if let known = knownDigest(source, classify: classify) { digest = known }
                 else { digest = try await Self.digest(source) }
                 try Task.checkCancellation()
                 guard live[name] != nil else { continue }
                 let text: String
-                if let duplicate = indexed.first(where: { $0.value == digest && $0.key.hasSuffix(".lumatags") == classify })?.key,
-                   let record = cached(duplicate) {
-                    text = record.text
+                if let duplicate = cachedDuplicate(digest, classify: classify) {
+                    text = duplicate.text
                 } else {
                     text = try await recognize(source, classify: classify)
                 }
@@ -308,7 +322,9 @@ actor HistorySearch {
                     if !retry { failed.insert(name) }
                 }
             }
-            pending.removeAll { $0 == name }
+            // Synchronization can reorder the queue during recognition.
+            if pending.last == name { pending.removeLast() }
+            else if let position = pending.lastIndex(of: name) { pending.remove(at: position) }
             if retry { pending.insert(name, at: 0) } else { retried.remove(name) }
             if automaticBudget {
                 let elapsed = begin.duration(to: .now)
@@ -322,8 +338,32 @@ actor HistorySearch {
         if changed && !Task.isCancelled { Task { @MainActor in notify() } }
     }
 
+    private func knownDigest(_ source: HistorySource, classify: Bool) -> Data? {
+        if case .clipboard(let entry) = source, case .storedPNG(_, let digest) = entry.content { return digest }
+        let sibling = classify ? source.cacheName : source.tagCacheName
+        guard let sibling, let digest = indexed[sibling], !digest.isEmpty else { return nil }
+        return digest
+    }
+
+    private func reuseKnownDuplicate(_ source: HistorySource, name: String, classify: Bool) -> Record? {
+        guard let digest = knownDigest(source, classify: classify),
+              let copy = cachedDuplicate(digest, classify: classify),
+              (try? save(copy, name: name)) != nil else { return nil }
+        return copy
+    }
+
+    private func cachedDuplicate(_ digest: Data, classify: Bool) -> Record? {
+        guard let names = namesByDigest[digest] else { return nil }
+        for name in names where name.hasSuffix(".lumatags") == classify {
+            if let record = cached(name), record.digest == digest { return record }
+        }
+        return nil
+    }
+
     private func insert(_ record: Record, name: String) {
         indexed[name] = record.digest
+        // Legacy records have no digest and cannot be used for deduplication.
+        if !record.digest.isEmpty { namesByDigest[record.digest, default: []].insert(name) }
         if name.hasSuffix(".lumatags") {
             tags.insert(record.text, name: name)
             return
@@ -335,9 +375,7 @@ actor HistorySearch {
     private static func digest(_ source: HistorySource) async throws -> Data {
         var hash = SHA256()
         switch source {
-        case .clipboard(let entry):
-            guard case .storedPNG(_, let digest) = entry.content else { throw OCRServiceError.unreadableImage }
-            return digest
+        case .clipboard: throw OCRServiceError.unreadableImage
         case .screenshot(let asset):
             guard let url = asset.fileURL, url.isFileURL,
                   (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {

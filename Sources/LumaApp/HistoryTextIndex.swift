@@ -14,11 +14,22 @@ final class HistoryTextIndex {
             return nil
         }
         db = handle
+        // A regular table gives short queries a direct scan and removals a
+        // unique lookup. FTS stores postings only, sharing the same body.
         let sql = """
             PRAGMA page_size=4096;
             PRAGMA max_page_count=2048;
             PRAGMA temp_store=MEMORY;
-            CREATE VIRTUAL TABLE docs USING fts5(name UNINDEXED, body, tokenize='trigram case_sensitive 1');
+            CREATE TABLE docs(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, body TEXT NOT NULL);
+            CREATE VIRTUAL TABLE terms USING fts5(
+                body, content='docs', content_rowid='id', columnsize=0, tokenize='trigram case_sensitive 1'
+            );
+            CREATE TRIGGER add_terms AFTER INSERT ON docs BEGIN
+                INSERT INTO terms(rowid, body) VALUES(new.id, new.body);
+            END;
+            CREATE TRIGGER drop_terms AFTER DELETE ON docs BEGIN
+                INSERT INTO terms(terms, rowid, body) VALUES('delete', old.id, old.body);
+            END;
             """
         guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { return nil }
     }
@@ -44,7 +55,7 @@ final class HistoryTextIndex {
 
     func insert(_ text: String, name: String) -> Bool {
         guard text.utf8.count <= 128 * 1024, !text.utf8.contains(0),
-              let stmt = statement("INSERT INTO docs VALUES(?, ?)", [name, normalized(text)]) else { return false }
+              let stmt = statement("INSERT INTO docs(name, body) VALUES(?, ?)", [name, normalized(text)]) else { return false }
         defer { sqlite3_finalize(stmt) }
         return sqlite3_step(stmt) == SQLITE_DONE
     }
@@ -59,7 +70,7 @@ final class HistoryTextIndex {
         let term = normalized(query)
         // FTS5's trigram tokenizer cannot match one- or two-character queries (common in Chinese).
         let useFTS = term.unicodeScalars.prefix(3).count == 3 && term.utf8.count <= 512
-        let predicate = useFTS ? "body MATCH ?" : "instr(body, ?) > 0"
+        let predicate = useFTS ? "id IN (SELECT rowid FROM terms WHERE body MATCH ?)" : "instr(body, ?) > 0"
         let literal = useFTS ? "\"" + term.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : term
         guard let stmt = statement("SELECT name FROM docs WHERE " + predicate, [literal]) else { return nil }
         defer { sqlite3_finalize(stmt) }
